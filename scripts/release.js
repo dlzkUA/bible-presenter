@@ -8,7 +8,7 @@
 // from the release first).
 //
 // Started by build-windows.cmd / build-mac.command; also directly:
-//   node scripts/release.js [--key <file>] [--no-key] [--mac universal|intel|arm] [--skip-build]
+//   node scripts/release.js [--key <file>] [--no-key] [--mac universal|intel|arm] [--skip-build] [--mac-only]
 const { spawnSync, spawn } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
@@ -213,12 +213,22 @@ async function main() {
     latest.notes = latest.notes || `Bible Presenter ${version}`;
     latest.pub_date = new Date().toISOString();
     latest.platforms = { ...(latest.platforms || {}), ...platforms };
-    fs.writeFileSync(path.join(out, "latest.json"), JSON.stringify(latest, null, 2) + "\n");
-    upload.push("latest.json");
     const keys = Object.keys(latest.platforms);
-    say(`\nlatest.json: ${keys.join(", ")}`);
-    if (mac && !keys.some((k) => k.startsWith("windows"))) {
-      say("⚠ В релизе на GitHub не нашлось Windows-версии. Если она уже собрана — сначала опубликуйте релиз с ней, потом запустите эту сборку ещё раз (--skip-build), чтобы latest.json содержал обе системы.");
+    const localLatest = path.join(out, "latest.json");
+    if (mac && !keys.some((k) => k.startsWith("windows")) && !flag("--mac-only")) {
+      // A latest.json without Windows, uploaded over the Windows one, stops
+      // every Windows copy from updating (this happened with 3.0.2). So none
+      // is written: the .dmg and .app.tar.gz can go up, latest.json waits.
+      try { fs.unlinkSync(localLatest); } catch (e) {}
+      say("\n⚠ latest.json НЕ создан: в релизе " + tag + " на GitHub не нашлось Windows-версии.");
+      say("  Без неё новый latest.json отключил бы обновления на всех Windows-компьютерах.");
+      say("  1) Опубликуйте релиз " + tag + " с файлами Windows (.exe, latest.json, latest.yml).");
+      say("  2) Запустите на Mac ещё раз: bash build-mac.command --skip-build — пересобирать не придётся.");
+      say("  Только Mac, без Windows: добавьте --mac-only.");
+    } else {
+      fs.writeFileSync(localLatest, JSON.stringify(latest, null, 2) + "\n");
+      upload.push("latest.json");
+      say(`\nlatest.json: ${keys.join(", ")}`);
     }
   }
 

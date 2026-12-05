@@ -13,6 +13,7 @@ mod library;
 mod localmedia;
 mod migrate;
 mod prefs;
+mod spell;
 mod present;
 mod propres;
 mod remote;
@@ -126,6 +127,8 @@ fn api_sync(app: AppHandle, ch: String, arg: Option<Value>) -> R {
             Ok(Value::Null)
         }
         // Settings changes, in the order the page made them.
+        // Spelling and punctuation check of song lyrics (spell.rs).
+        "spell:check" => spell::check(&arg),
         "prefs:set" => {
             st.prefs.set(&arg);
             Ok(Value::Null)

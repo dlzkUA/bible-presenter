@@ -634,9 +634,78 @@ async function updatePreview() {
 }
 
 function buildVerseRef(v) {
-  // The verse reference "Книга глава:вірш" is always shown.
+  // The verse reference "Книга глава:вірш" is always shown; with the option
+  // on, the translation's abbreviation follows it ("Івана 3:16 UBIO").
   if (!v) return undefined;
-  return `${v.bookName} ${v.chapter}:${v.verse}`;
+  const ref = `${v.bookName} ${v.chapter}:${v.verse}`;
+  const abbr = refAbbrEnabled() ? translationAbbr(currentTranslationId) : "";
+  return abbr ? `${ref} ${abbr}` : ref;
+}
+
+// ── Translation abbreviation after the reference ──
+// Off by default. Each translation's abbreviation can be typed in Settings;
+// until then it is guessed from the name: "(KJV)" at the end, a short
+// capital word ("English NIV" → NIV), or the initials ("King James Version" → KJV).
+const LS_REF_ABBR_ON = "refAbbrOn", LS_REF_ABBR = "refAbbr";
+function refAbbrEnabled() {
+  try { return localStorage.getItem(LS_REF_ABBR_ON) === "1"; } catch (e) { return false; }
+}
+function savedAbbrs() {
+  try { return JSON.parse(localStorage.getItem(LS_REF_ABBR) || "{}") || {}; } catch (e) { return {}; }
+}
+function guessTranslationAbbr(name) {
+  const n = String(name || "").trim();
+  const paren = n.match(/\(([^()]{1,16})\)\s*$/);
+  if (paren) return paren[1].trim();
+  if (/^[\p{Lu}\d-]{2,10}$/u.test(n)) return n;
+  let words = n.split(/\s+/).filter(Boolean);
+  // Catalogue names start with the language ("English NIV", "Russian Synodal").
+  if (words.length > 1 && /^(english|russian|ukrainian|spanish|portuguese|german|french|polish|romanian|bulgarian|serbian|croatian|czech|slovak|hungarian|italian|dutch|swedish|danish|norwegian|finnish|estonian|latvian|lithuanian|greek|turkish|indonesian|belarusian)$/i.test(words[0])) words = words.slice(1);
+  const last = words[words.length - 1] || "";
+  const year = /^\d{2,4}$/.test(last) ? last : "";
+  const capsWord = words.find(w => /^[\p{Lu}\d-]{2,10}$/u.test(w) && /\p{Lu}/u.test(w));
+  if (capsWord) return capsWord + (year && capsWord !== last ? " " + year : "");
+  const caps = words.flatMap(w => w.split("-")).filter(w => /^\p{Lu}/u.test(w));
+  if (caps.length >= 2 || (caps.length && year)) return caps.map(w => w[0]).join("").toUpperCase() + year;
+  return words.join(" ");
+}
+function translationAbbr(id) {
+  if (!id) return "";
+  const own = savedAbbrs()[id];
+  if (typeof own === "string") return own.trim();
+  const t = translations.find(x => x.id === id);
+  return t ? guessTranslationAbbr(t.name || "") : "";
+}
+{
+  const on = document.getElementById("refAbbrOn");
+  const row = document.getElementById("refAbbrRow");
+  const input = document.getElementById("refAbbrInput");
+  const label = document.getElementById("refAbbrLabel");
+  const sync = () => {
+    on.checked = refAbbrEnabled();
+    row.hidden = !on.checked || !currentTranslationId;
+    const t = translations.find(x => x.id === currentTranslationId);
+    label.textContent = tf("Скорочення для «{name}»", { name: (t && t.name) || "" });
+    if (document.activeElement !== input) input.value = translationAbbr(currentTranslationId);
+  };
+  // What is on screen now picks up the change at once.
+  const reshow = () => {
+    const p = lastShownPayload;
+    if (!p || !screenVisible || p.kind !== "bible" || !p.reference || !(playbackQueue && playbackQueue.type === "bible")) return;
+    updatePreview().then(v => { if (v) showOnOutput({ text: v.text, reference: buildVerseRef(v), theme: bibleTheme }); }).catch(() => {});
+  };
+  on.addEventListener("change", () => {
+    try { localStorage.setItem(LS_REF_ABBR_ON, on.checked ? "1" : "0"); } catch (e) {}
+    sync(); reshow();
+  });
+  input.addEventListener("input", () => {
+    const all = savedAbbrs();
+    all[currentTranslationId] = input.value.trim();
+    try { localStorage.setItem(LS_REF_ABBR, JSON.stringify(all)); } catch (e) {}
+  });
+  input.addEventListener("change", reshow);
+  document.getElementById("btnSettings").addEventListener("click", sync);
+  translationSelect.addEventListener("change", sync);
 }
 
 async function showCurrentVerse() {
@@ -1288,12 +1357,13 @@ function renderSections() {
     block.style.setProperty("--sec-rgb", hexRgb(color));
     block.innerHTML = `
       <div class="secHeader">
+        <span class="secGrip" draggable="true" title="${esc(window.i18n.t("Перетягніть, щоб змінити порядок"))}"><svg viewBox="0 0 24 24" class="ic ic-sm"><path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01"/></svg></span>
         ${sectionSelectHtml(sec.name)}
         <span class="secCount">${sec.slides.length} ${window.i18n.t("сл.")}</span>
         <button class="secToggle" title="${esc(window.i18n.t("Редагувати текст"))}"><svg viewBox="0 0 24 24" class="ic"><path d="M15.5 4.5 19.5 8.5 8 20H4v-4z"/><path d="M13.5 6.5 17.5 10.5"/></svg></button>
         <button class="secDel" title="${esc(window.i18n.t("Видалити частину"))}"><svg viewBox="0 0 24 24" class="ic"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg></button>
       </div>
-      <textarea class="secLines${songIsEmpty ? "" : " collapsed"}" data-si="${si}" rows="6" placeholder="${esc(window.i18n.t("Текст. Порожній рядок = новий слайд."))}">${esc(joinSlides(sec.slides))}</textarea>
+      <textarea class="secLines${songIsEmpty ? "" : " collapsed"}" data-si="${si}" rows="6" spellcheck="true" placeholder="${esc(window.i18n.t("Текст. Порожній рядок = новий слайд."))}">${esc(joinSlides(sec.slides))}</textarea>
       <div class="slideGrid secGrid" data-si="${si}"></div>`;
     sectionsContainer.appendChild(block);
     const ta = block.querySelector(".secLines");
@@ -1331,12 +1401,13 @@ function renderSections() {
       countEl.textContent = `${slides.length} ${window.i18n.t("сл.")}`;
       grid.innerHTML = slides.map((l, li) => {
         const key = `${si}:${li}`;
-        return `<div class="slideCard ${key === liveSongKey ? "live" : ""}" data-si="${si}" data-li="${li}" data-key="${esc(key)}">
+        return `<div class="slideCard ${key === liveSongKey ? "live" : ""}" data-si="${si}" data-li="${li}" data-key="${esc(key)}"${l ? ' draggable="true"' : ""}>
           <div class="slideCardThumb"><span class="slideCardText${l ? "" : " blank"}">${l ? esc(l) : esc(window.i18n.t("(порожній екран)"))}</span></div>
           <div class="slideCardFooter"><span class="num">${li+1}</span><span class="lbl">${esc(displaySectionName(sec.name))}</span></div>
         </div>`;
       }).join("");
       grid.querySelectorAll(".slideCard").forEach(card => {
+        wireSlideDrag(card);
         card.addEventListener("click", () => {
           selectedSlideKey = card.dataset.key;     // Ctrl+C works on this one
           // Picking a slide means the operator has finished typing; drop focus
@@ -1369,7 +1440,211 @@ function renderSections() {
     });
     // Renaming a part (Verse → Chorus) relabels its slide cards at once.
     block.querySelector(".secNameInput").addEventListener("change", (e) => { sec.name = e.target.value; rebuildGrid(); });
+    wireSectionDrag(block, si);
     rebuildGrid();
+  });
+}
+
+// ── Spelling and punctuation check (LanguageTool, src-tauri/src/spell.rs) ──
+// The whole song goes in one request, each part's text in a row; every
+// finding is mapped back to its part. Nothing changes until a suggestion is
+// clicked, and a part edited since the check is not touched.
+{
+  const btn = document.getElementById("btnSpellSong");
+  const panel = document.getElementById("spellPanel");
+  const SEP = "\n\n\n";
+  let found = [];   // { si, offset, length, orig, message, replacements }
+
+  function snippet(text, off, len) {
+    const a = Math.max(0, off - 40), b = Math.min(text.length, off + len + 40);
+    const pre = (a > 0 ? "…" : "") + text.slice(a, off), post = text.slice(off + len, b) + (b < text.length ? "…" : "");
+    return `${esc(pre)}<mark>${esc(text.slice(off, off + len)) || "&nbsp;"}</mark>${esc(post)}`.replace(/\s*\n\s*/g, " / ");
+  }
+  function draw(note) {
+    panel.hidden = false;
+    const tas = [...sectionsContainer.querySelectorAll(".secLines")];
+    const names = [...sectionsContainer.querySelectorAll(".secNameInput")].map(el => displaySectionName(el.value));
+    const head = `<div class="spellHead"><b>${esc(note || (found.length ? tf("Знайдено: {n}", { n: found.length }) : window.i18n.t("Помилок не знайдено")))}</b>
+      <button class="btn icon spellClose" title="${esc(window.i18n.t("Закрити"))}"><svg viewBox="0 0 24 24" class="ic ic-sm"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg></button></div>`;
+    panel.innerHTML = head + found.map((f, i) => {
+      const text = tas[f.si] ? tas[f.si].value : "";
+      const reps = f.replacements.map((r, ri) => `<button class="btn ghost spellFix" data-i="${i}" data-r="${ri}">${esc(r) || "∅"}</button>`).join("");
+      return `<div class="spellItem">
+        <div class="spellWhere">${esc(names[f.si] || "")}</div>
+        <div class="spellCtx">${snippet(text, f.offset, f.length)}</div>
+        <div class="spellMsg">${esc(f.message)}</div>
+        <div class="spellBtns">${reps}<button class="btn ghost spellSkip" data-i="${i}">${esc(window.i18n.t("Пропустити"))}</button></div>
+      </div>`;
+    }).join("");
+    panel.querySelector(".spellClose").onclick = () => { panel.hidden = true; found = []; };
+    panel.querySelectorAll(".spellSkip").forEach(b => b.onclick = () => { found.splice(Number(b.dataset.i), 1); draw(); });
+    panel.querySelectorAll(".spellFix").forEach(b => b.onclick = () => apply(Number(b.dataset.i), Number(b.dataset.r)));
+  }
+  function apply(i, ri) {
+    const f = found[i];
+    const ta = sectionsContainer.querySelectorAll(".secLines")[f.si];
+    if (!ta || ta.value.substr(f.offset, f.length) !== f.orig) { draw(window.i18n.t("Текст змінився — перевірте ще раз")); return; }
+    const rep = f.replacements[ri];
+    ta.value = ta.value.slice(0, f.offset) + rep + ta.value.slice(f.offset + f.length);
+    const delta = rep.length - f.length;
+    found.splice(i, 1);
+    for (const g of found) if (g.si === f.si && g.offset > f.offset) g.offset += delta;
+    ta.dispatchEvent(new Event("input", { bubbles: true }));   // slide cards + autosave
+    draw();
+  }
+  btn.addEventListener("click", async () => {
+    if (!currentSong) return;
+    const tas = [...sectionsContainer.querySelectorAll(".secLines")];
+    const starts = [];
+    let text = "";
+    tas.forEach((ta, si) => { if (si) text += SEP; starts.push(text.length); text += ta.value; });
+    btn.disabled = true;
+    draw(window.i18n.t("Перевіряю…"));
+    panel.querySelectorAll(".spellItem").forEach(el => el.remove());
+    try {
+      const r = await window.songsApi.spellCheck(text);
+      found = [];
+      for (const m of (r && r.matches) || []) {
+        let si = starts.length - 1;
+        while (si > 0 && starts[si] > m.offset) si--;
+        const offset = m.offset - starts[si];
+        const ta = tas[si];
+        if (!ta || offset + m.length > ta.value.length) continue;   // a finding across two parts
+        found.push({ si, offset, length: m.length, orig: ta.value.substr(offset, m.length), message: m.message, replacements: m.replacements || [] });
+      }
+      draw();
+    } catch (e) {
+      found = [];
+      draw(describeError(e));
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  // Another song opened: the findings belong to the old one.
+  const plain = renderSections;
+  renderSections = function () {
+    const sameSong = panel.dataset.song === String(currentSong && currentSong.id);
+    plain.apply(this, arguments);
+    if (!sameSong) { panel.hidden = true; found = []; }
+    panel.dataset.song = String(currentSong && currentSong.id);
+    if (!panel.hidden && found.length) draw();
+  };
+}
+
+// ── Reordering a song by dragging ──
+// A slide card can be dragged to another place in its part or into another
+// part; a part is dragged by the grip in its header. What is on screen (and
+// the slide being played) follows the slide, not its old position.
+let songDrag = null;   // { kind: "slide", si, li } | { kind: "section", si }
+
+function clearSongDropMarks() {
+  sectionsContainer.querySelectorAll(".dropBefore, .dropAfter, .dropInto, .dragging")
+    .forEach(el => el.classList.remove("dropBefore", "dropAfter", "dropInto", "dragging"));
+}
+
+function reorderSong(mutate) {
+  // Each slide carries its old key, so the live and selected slides can be
+  // found again after the move.
+  const parts = collectFromDom().map((sec, si) => ({
+    name: sec.name,
+    items: sec.slides.map((text, li) => ({ text, key: `${si}:${li}` })),
+  }));
+  if (mutate(parts) === false) return;
+  const remap = new Map();
+  currentSong.sections = parts.map((p, si) => {
+    // A part left without text keeps one blank slide, as an empty part does.
+    const items = p.items.filter(it => String(it.text).trim());
+    items.forEach((it, li) => remap.set(it.key, `${si}:${li}`));
+    return { name: p.name, slides: items.length ? items.map(it => it.text) : [""] };
+  });
+  if (liveSongKey) liveSongKey = remap.get(liveSongKey) || null;
+  if (selectedSlideKey) selectedSlideKey = remap.get(selectedSlideKey) || null;
+  renderSections();
+  // Next / Previous continue from the moved slide in the new order.
+  if (liveSongKey && playbackQueue && playbackQueue.type === "song") {
+    playbackQueue.slides = flattenSong();
+    const i = playbackQueue.slides.findIndex(f => f.key === liveSongKey);
+    if (i >= 0) playbackIndex = i;
+  }
+}
+
+function wireSlideDrag(card) {
+  card.addEventListener("dragstart", (e) => {
+    songDrag = { kind: "slide", si: Number(card.dataset.si), li: Number(card.dataset.li) };
+    card.classList.add("dragging");
+    e.dataTransfer.effectAllowed = "move";
+    try { e.dataTransfer.setData("text/plain", card.dataset.key); } catch (err) {}
+  });
+  card.addEventListener("dragend", () => { songDrag = null; clearSongDropMarks(); });
+  const after = (e) => { const r = card.getBoundingClientRect(); return (e.clientX - r.left) > r.width / 2; };
+  card.addEventListener("dragover", (e) => {
+    if (!songDrag || songDrag.kind !== "slide") return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = "move";
+    clearSongDropMarks();
+    card.classList.add(after(e) ? "dropAfter" : "dropBefore");
+  });
+  card.addEventListener("drop", (e) => {
+    if (!songDrag || songDrag.kind !== "slide") return;
+    e.preventDefault();
+    e.stopPropagation();
+    const from = songDrag, toSi = Number(card.dataset.si);
+    let toLi = Number(card.dataset.li) + (after(e) ? 1 : 0);
+    songDrag = null;
+    clearSongDropMarks();
+    reorderSong(parts => {
+      if (from.si === toSi && from.li < toLi) toLi -= 1;
+      if (from.si === toSi && from.li === toLi) return false;
+      const [it] = parts[from.si].items.splice(from.li, 1);
+      parts[toSi].items.splice(toLi, 0, it);
+    });
+  });
+}
+
+function wireSectionDrag(block, si) {
+  const grip = block.querySelector(".secGrip");
+  grip.addEventListener("dragstart", (e) => {
+    songDrag = { kind: "section", si };
+    block.classList.add("dragging");
+    e.dataTransfer.effectAllowed = "move";
+    try { e.dataTransfer.setDragImage(block, 20, 20); } catch (err) {}
+    try { e.dataTransfer.setData("text/plain", "section " + si); } catch (err) {}
+  });
+  grip.addEventListener("dragend", () => { songDrag = null; clearSongDropMarks(); });
+  const below = (e) => { const r = block.getBoundingClientRect(); return (e.clientY - r.top) > r.height / 2; };
+  block.addEventListener("dragover", (e) => {
+    if (!songDrag) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    clearSongDropMarks();
+    if (songDrag.kind === "section") block.classList.add(below(e) ? "dropAfter" : "dropBefore");
+    else block.classList.add("dropInto");   // a slide dropped beside the cards goes to the end
+  });
+  block.addEventListener("dragleave", (e) => {
+    if (!block.contains(e.relatedTarget)) block.classList.remove("dropBefore", "dropAfter", "dropInto");
+  });
+  block.addEventListener("drop", (e) => {
+    if (!songDrag) return;
+    e.preventDefault();
+    const from = songDrag;
+    const after = below(e);
+    songDrag = null;
+    clearSongDropMarks();
+    if (from.kind === "section") {
+      reorderSong(parts => {
+        let to = si + (after ? 1 : 0);
+        if (from.si < to) to -= 1;
+        if (from.si === to) return false;
+        const [p] = parts.splice(from.si, 1);
+        parts.splice(to, 0, p);
+      });
+    } else {
+      reorderSong(parts => {
+        const [it] = parts[from.si].items.splice(from.li, 1);
+        parts[si].items.push(it);
+      });
+    }
   });
 }
 
@@ -2096,6 +2371,9 @@ function describeError(e) {
   if (/LIBREOFFICE_TIMEOUT/.test(raw)) return window.i18n.t("LibreOffice не встиг перетворити файл. Спробуйте ще раз або збережіть презентацію як PDF.");
   if (/BAD_ID|FILE_TOO_LARGE|TOO_MANY_PAGES/.test(raw)) return window.i18n.t("Файл пошкоджений або має невідомий формат.");
   if (/LIBREOFFICE_NO_PDF/.test(raw)) return window.i18n.t("LibreOffice не зміг перетворити файл.");
+  if (/SPELL_BUSY/.test(raw)) return window.i18n.t("Сервіс перевірки зайнятий. Спробуйте за хвилину.");
+  if (/SPELL_TOO_LONG/.test(raw)) return window.i18n.t("Текст задовгий для перевірки.");
+  if (/SPELL_OFFLINE/.test(raw)) return window.i18n.t("Немає зʼєднання з інтернетом або сервер не відповідає.");
   if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|timeout|timed out|HTTP \d+|net::ERR|error sending request|dns error|failed to lookup|connection (?:refused|reset|closed|aborted)|error trying to connect/i.test(raw)) return window.i18n.t("Немає зʼєднання з інтернетом або сервер не відповідає.");
   if (/Unexpected token|Unexpected end of JSON|is not valid JSON|JSON\.parse/i.test(raw)) return window.i18n.t("Файл пошкоджений або має невідомий формат.");
   if (/PDF_PASSWORD/.test(raw)) return window.i18n.t("PDF захищений паролем. Зніміть пароль і імпортуйте знову.");
@@ -2644,6 +2922,19 @@ async function refreshSongCardBackground() {
   }
 }
 
+// Font size of the Bible preview: the projector's proportion against the
+// preview's real height, and with "fit text to the screen" the same fitting
+// the projector does (app/shared/fittext.js), so line breaks match.
+function fitBiblePreview() {
+  const cv = document.getElementById("bibleCanvas");
+  const t = bibleTheme;
+  if (!t || !cv) return;
+  const px = Math.max(11, ((t.fontSize || 80) / 1080) * (cv.clientHeight || 400));
+  cv.style.setProperty("--pv-size", px + "px");
+  if (t.autoFit && previewText.textContent.trim() && cv.clientHeight) window.bpFitText(cv, [previewText], "--pv-size", px);
+}
+new MutationObserver(() => fitBiblePreview()).observe(previewText, { childList: true, characterData: true, subtree: true });
+
 // Map a theme object to the preview-pane CSS variables so the control-window
 // Bible preview looks exactly like the projector output.
 function updatePreviewStyle() {
@@ -2659,9 +2950,7 @@ function updatePreviewStyle() {
   cv.style.setProperty("--pv-font", t.fontFamily ? window.bpFonts.stack(t.fontFamily, '"Segoe UI", sans-serif') : "Georgia, serif");
   // Match the output exactly: output font = fontSize/1080 of screen height.
   // Scale the same ratio against the preview canvas's real pixel height.
-  const canvasH = cv.clientHeight || 400;
-  const px = ((t.fontSize || 80) / 1080) * canvasH;
-  cv.style.setProperty("--pv-size", Math.max(11, px) + "px");
+  fitBiblePreview();
   cv.style.setProperty("--pv-align", t.align || "center");
   cv.style.setProperty("--pv-valign", t.valign === "flex-start" ? "flex-start" : t.valign === "flex-end" ? "flex-end" : "center");
   cv.style.setProperty("--pv-transform", t.uppercase ? "uppercase" : "none");
@@ -2746,7 +3035,7 @@ document.getElementById("btnImportThemeFile").addEventListener("click", async ()
 
 // ---- Theme editor with live preview ----
 const teEls = {};
-["te_name","te_target","te_font","te_size","te_size_val","te_spacing","te_spacing_val","te_line","te_line_val","te_linegap","te_linegap_val","te_bgFit","te_bgName","te_color","te_bg","te_align","te_upper","te_bold","te_shadow","te_preview","te_preview_text"].forEach(id => teEls[id] = document.getElementById(id));
+["te_name","te_target","te_font","te_size","te_size_val","te_spacing","te_spacing_val","te_line","te_line_val","te_linegap","te_linegap_val","te_bgFit","te_bgName","te_color","te_bg","te_align","te_upper","te_bold","te_shadow","te_autofit","te_preview","te_preview_text"].forEach(id => teEls[id] = document.getElementById(id));
 
 let teBg = { file: null, type: null, path: null }; // theme background media being edited
 let editingThemeId = null;                        // null = creating a new theme
@@ -2770,6 +3059,7 @@ function readThemeEditor() {
     uppercase: teEls.te_upper.checked,
     bold: teEls.te_bold.checked,
     shadow: teEls.te_shadow.checked,
+    autoFit: teEls.te_autofit.checked,
     letterSpacing: Number(teEls.te_spacing.value) / 100,  // slider -5..30 -> -0.05..0.3em
     lineHeight: Number(teEls.te_line.value) / 100,         // slider 80..250 -> 0.8..2.5
     lineGap: Number(teEls.te_linegap.value) / 100,         // slider 0..150 -> 0..1.5em between sentences/lines
@@ -2926,7 +3216,7 @@ document.getElementById("te_bgClear").addEventListener("click", () => {
   updateThemeEditorPreview();
 });
 
-["te_font","te_size","te_spacing","te_line","te_linegap","te_bgFit","te_color","te_bg","te_align","te_upper","te_bold","te_shadow"].forEach(id => {
+["te_font","te_size","te_spacing","te_line","te_linegap","te_bgFit","te_color","te_bg","te_align","te_upper","te_bold","te_shadow","te_autofit"].forEach(id => {
   const el = teEls[id];
   el.addEventListener("input", updateThemeEditorPreview);
   el.addEventListener("change", updateThemeEditorPreview);
@@ -2950,6 +3240,7 @@ document.getElementById("btnNewTheme").addEventListener("click", async () => {
   teEls.te_upper.checked = false;
   teEls.te_bold.checked = false;
   teEls.te_shadow.checked = true;
+  teEls.te_autofit.checked = true;   // new themes fit long verses to the screen
   teEls.te_target.value = "both";
   updateThemeEditorPreview();
   document.getElementById("themeOverlay").style.display = "flex";
@@ -2995,6 +3286,7 @@ async function openThemeForEdit(id) {
   teEls.te_upper.checked = !!t.uppercase;
   teEls.te_bold.checked = !!t.bold;
   teEls.te_shadow.checked = t.shadow !== false;
+  teEls.te_autofit.checked = !!t.autoFit;
   teEls.te_bgFit.value = t.bgFit || "cover";
   teBg = t.bgFile ? { file: t.bgFile, type: t.bgType, path: t.bgPath } : { file: null, type: null, path: null };
   teEls.te_bgName.textContent = t.bgFile ? ((t.bgType === "video" ? " " : " ") + t.bgFile) : window.i18n.t("Без фону");
@@ -3738,7 +4030,7 @@ playlistSelect.addEventListener("change", () => { if (playlistSelect.value) load
 
   // ---- Stream themes: separate looks for songs and Bible verses ----
   const S = (id) => document.getElementById(id);
-  const styleIds = ["wcOwn","wcFont","wcSize","wcSpacing","wcLine","wcColor","wcBold","wcUpper","wcShadow",
+  const styleIds = ["wcOwn","wcFont","wcSize","wcSpacing","wcLine","wcColor","wcBold","wcUpper","wcShadow","wcAutoFit",
                     "wcScale","wcShadowStrength","wcOutlineWidth","wcOutlineColor","wcBars","wcBarMode","wcBarFull","wcAlign","wcBarColor","wcBarOpacity","wcBarPadding",
                     "wcPosition","wcPageBg","wcOffsetY","wcOffsetX","wcJoin","wcShowRef","wcRefSeparate","wcRefBg","wcRefColor","wcRefAlign","wcRefBold","wcRefPosition","wcRefSize","wcBarRadius","wcBarInset"];
   const DEF_SONG = { useOwnTheme:true, fontFamily:"Segoe UI", fontSize:46, color:"#ffffff", bold:true, uppercase:true,
@@ -3762,6 +4054,7 @@ playlistSelect.addEventListener("change", () => { if (playlistSelect.value) load
       bold: S("wcBold").checked,
       uppercase: S("wcUpper").checked,
       shadow: S("wcShadow").checked,
+      autoFit: S("wcAutoFit").checked,
       shadowStrength: Number(S("wcShadowStrength").value),
       outlineWidth: Number(S("wcOutlineWidth").value),
       outlineColor: S("wcOutlineColor").value,
@@ -3808,6 +4101,7 @@ playlistSelect.addEventListener("change", () => { if (playlistSelect.value) load
     S("wcLine").value = Math.round((st.lineHeight || 1.25) * 100);
     S("wcColor").value = st.color; S("wcBold").checked = !!st.bold; S("wcUpper").checked = !!st.uppercase;
     S("wcShadow").checked = !!st.shadow;
+    S("wcAutoFit").checked = !!st.autoFit;
     S("wcShadowStrength").value = st.shadowStrength ?? 55;
     S("wcOutlineWidth").value = st.outlineWidth ?? 0;
     S("wcOutlineColor").value = st.outlineColor || "#000000"; S("wcScale").value = st.scale; S("wcAlign").value = st.align || "center";

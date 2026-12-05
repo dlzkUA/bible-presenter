@@ -35,6 +35,7 @@
 <script src="/bgstage.js"></script>
 <script src="/link.js"></script>
 <script src="/fontfaces.js"></script>
+<script src="/fittext.js"></script>
 <div class="layer" id="a"><video class="bgv" muted loop playsinline></video><video class="fullv" playsinline></video><div class="body"><div class="txt"></div><div class="ref"><span class="ln"></span></div></div></div>
 <div class="layer" id="b"><video class="bgv" muted loop playsinline></video><video class="fullv" playsinline></video><div class="body"><div class="txt"></div><div class="ref"><span class="ln"></span></div></div></div>
 <script>
@@ -97,7 +98,8 @@ function applyTextStyle(l,theme){
   if(ST.useOwnTheme){
     set("--font", safeFontStack(ST.fontFamily, "Segoe UI"));
     l.dataset.font=ST.fontFamily||""; l.dataset.bold=ST.bold?"1":"";
-    set("--size",((ST.fontSize||46)/1080)*100+"vh");
+    l._sizeVh=((ST.fontSize||46)/1080)*100; l._fit=!!ST.autoFit;
+    set("--size",l._sizeVh+"vh");
     set("--color",ST.color||"#fff");
     set("--weight",ST.bold?"700":"400");
     set("--tform",ST.uppercase?"uppercase":"none");
@@ -111,7 +113,8 @@ function applyTextStyle(l,theme){
     set("--font", safeFontStack(t.fontFamily, "Segoe UI"));
     l.dataset.font=t.fontFamily||""; l.dataset.bold=t.bold?"1":"";
     const proj=t.fontSize?(t.fontSize/1080)*100:5.2;
-    set("--size",proj*((ST.scale||100)/100)+"vh");
+    l._sizeVh=proj*((ST.scale||100)/100); l._fit=!!t.autoFit;
+    set("--size",l._sizeVh+"vh");
     set("--color",t.color||"#fff");
     set("--weight",t.bold?"700":"400");
     set("--tform",t.uppercase?"uppercase":"none");
@@ -122,6 +125,17 @@ function applyTextStyle(l,theme){
     set("--align",t.align||"center");
   }
 }
+// "Fit text to the screen" (fittext.js): the chosen size is the largest; a
+// long slide gets smaller until it fits. A lower third keeps to the lower
+// part of the picture.
+function fitLayer(l){
+  const txt=l.querySelector(".txt");
+  if(!l._fit||l.classList.contains("img")||!txt.textContent.trim()) return;
+  const edge=l.classList.contains("pos-bottom")||l.classList.contains("pos-top");
+  bpFitText(l,[txt,l.querySelector(".ref")],"--size",l._sizeVh*window.innerHeight/100,edge?{maxHeight:window.innerHeight*0.45}:null);
+}
+let refitTimer=0;
+window.addEventListener("resize",()=>{clearTimeout(refitTimer);refitTimer=setTimeout(()=>layers.forEach(l=>{if(l._fit&&l._sizeVh){l.style.setProperty("--size",l._sizeVh+"vh");fitLayer(l);}}),150);});
 function render(l,p){
   ST = pickStyle(p);                       // song or bible look
   applyPageBg(ST);
@@ -223,6 +237,7 @@ async function show(p){
     await bpFonts.ready(next.dataset.font, !!next.dataset.bold, p.text, 1500);
     if(my!==seq) return;
   }
+  fitLayer(next);
   const out=layers[active];
   next.classList.add("visible");
   out.classList.remove("visible");

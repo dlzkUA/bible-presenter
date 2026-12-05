@@ -139,7 +139,10 @@
           <label for="songLinesPerSlide">Рядків на слайд:</label>
           <select id="songLinesPerSlide"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select>
           <button class="btn ghost" id="btnReflowSong" title="Перерозбити всі частини пісні на слайди заново">Перерозбити</button>
+          <span class="songLayoutSep"></span>
+          <button class="btn ghost" id="btnSpellSong" title="Орфографія та пунктуація через LanguageTool. Потрібен інтернет: текст пісні надсилається на languagetool.org">Перевірити правопис</button>
         </div>
+        <div id="spellPanel" hidden></div>
         <div id="songEditorActions">
           <button class="btn primary" id="btnSaveSong">Зберегти</button>
           <button class="btn danger" id="btnDeleteSong">Видалити</button>
@@ -255,6 +258,11 @@
   <label>Перехід між слайдами (наплив): <span id="transMsVal">400</span> мс</label>
   <input type="range" id="transMsSlider" min="0" max="1500" step="50" value="400" style="width:100%" />
   <label class="check" style="margin-top:12px"><input type="checkbox" id="transMsNone" /> Без переходу (миттєво)</label>
+  <label class="check" style="margin-top:12px"><input type="checkbox" id="refAbbrOn" /> Скорочення перекладу біля посилання</label>
+  <div id="refAbbrRow" hidden>
+    <label for="refAbbrInput" id="refAbbrLabel">Скорочення</label>
+    <input type="text" id="refAbbrInput" maxlength="16" placeholder="KJV" data-no-i18n />
+  </div>
   <div id="appInfo" data-no-i18n></div>
   <button class="btn sm block" id="btnCheckUpdates" style="margin-top:12px"><svg viewBox="0 0 24 24" class="ic ic-sm"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4"/></svg> Перевірити оновлення</button>
   <div id="updateStatus" data-no-i18n></div>
@@ -411,6 +419,7 @@
             <label class="check"><input type="checkbox" id="wcBold" checked /> Жирний</label>
             <label class="check"><input type="checkbox" id="wcUpper" checked /> ВЕЛИКІ</label>
             <label class="check"><input type="checkbox" id="wcShadow" /> Тінь</label>
+            <label class="check" title="Розмір — найбільший: довгий текст зменшується, щоб вміститися на екрані"><input type="checkbox" id="wcAutoFit" /> Підбирати розмір під екран</label>
           </div>
 
           <div id="wcShadowBlock" style="display:none;margin-top:10px">
@@ -677,6 +686,7 @@
           <label class="check"><input id="te_upper" type="checkbox" /> ВЕЛИКІ ЛІТЕРИ</label>
           <label class="check"><input id="te_bold" type="checkbox" /> Жирний</label>
           <label class="check"><input id="te_shadow" type="checkbox" checked /> Тінь</label>
+          <label class="check" title="Розмір — найбільший: довгий текст зменшується, щоб вміститися на екрані"><input id="te_autofit" type="checkbox" /> Підбирати розмір під екран</label>
         </div>
       </div>
 
@@ -697,6 +707,7 @@
 
 <script src="../bridge.js"></script>
 <script src="../../shared/fontfaces.js"></script>
+<script src="../../shared/fittext.js"></script>
 <script src="i18n.js"></script>
 <script src="ui.js"></script>
 <script src="script.js"></script>

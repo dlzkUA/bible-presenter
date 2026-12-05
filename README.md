@@ -7,10 +7,12 @@ Windows 10/11 and macOS 11 or newer. Interface in 27 languages. The installer is
 ## What it does
 
 - **Bible.** Download any of ~1,000 public translations from the built-in catalogue, or import Zefania / OSIS XML. Type a reference (`John 3:16`, `Ин 3:16`) or search a phrase. Book names follow the language of the translation.
-- **Songs.** Paste lyrics and the app splits them into verses, choruses and slides by itself: it understands headings in many languages, repeat marks (`Chorus x2`, `(2 раза)`), instrumental breaks and hymn numbering. Edits are saved automatically. ProPresenter `.pro` files and whole libraries import in one step, arrangements included, and `.proTheme` files become themes.
+- **Songs.** Paste lyrics and the app splits them into verses, choruses and slides by itself: it understands headings in many languages, repeat marks (`Chorus x2`, `(2 раза)`), instrumental breaks and hymn numbering. Edits are saved automatically. Slides and parts are reordered by dragging, and a "Check spelling" button finds spelling and punctuation mistakes through LanguageTool (online; only the lyrics are sent). ProPresenter `.pro` files and whole libraries import in one step, arrangements included, and `.proTheme` files become themes.
 - **Presentations.** `.pptx` (through LibreOffice) and `.pdf` (no extra software) become slides that look exactly like the original.
 - **Media.** Photos and videos, shown full screen.
 - **Backgrounds.** Photo or looping video behind the text, switched live without touching the theme.
+- **Translation abbreviation.** Optional, in Settings: "John 3:16 KJV". Each translation's abbreviation is guessed from its name and can be changed.
+- **Fit text to the screen.** A theme option: its font size becomes the largest, and a long verse or slide gets smaller until it fits — on the projector, in previews and on the live output.
 - **Service playlist.** The whole service in one list; the clicker's Next button runs from one item to the next.
 - **Live output.** A web page for vMix / OBS with its own lower-third look. Pages reconnect by themselves when the program restarts, and a saved "File for vMix" waits for the program if vMix is opened first.
 - **Stage display.** Current line, next line, clock and service timer on any phone, tablet or screen on the network.

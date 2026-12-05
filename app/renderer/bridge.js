@@ -262,6 +262,7 @@
     delete: (id) => call("songs:delete", id),
     importPro: () => call("songs:importPro"),
     importProLibrary: () => call("songs:importProLibrary"),
+    spellCheck: (text) => call("spell:check", { text }),
     listCollections: sorted("songCollections:list"),
     addCollection: sorted("songCollections:add"),
     exportFile: (id) => call("songs:exportFile", id),

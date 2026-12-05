@@ -25,6 +25,7 @@ const STAGE_PAGE: &str = include_str!("../pages/stage.html");
 const BG_STAGE_JS: &str = include_str!("../../app/shared/bgStage.js");
 const LINK_JS: &str = include_str!("../pages/link.js");
 const FONTFACES_JS: &str = include_str!("../../app/shared/fontfaces.js");
+const FITTEXT_JS: &str = include_str!("../../app/shared/fittext.js");
 const LAUNCHER: &str = include_str!("../pages/launcher.html");
 const DEFAULTS: &str = include_str!("../data/stream-defaults.json");
 
@@ -225,6 +226,7 @@ impl Webcast {
             .route("/bgstage.js", get(bgstage))
             .route("/link.js", get(link_js))
             .route("/fontfaces.js", get(fontfaces_js))
+            .route("/fittext.js", get(fittext_js))
             .route("/media/{name}", get(media))
             .route("/fonts", get(font_faces))
             .route("/font/{id}", get(font_file))
@@ -313,6 +315,9 @@ async fn bgstage() -> Response<Body> {
 }
 async fn link_js() -> Response<Body> {
     script(LINK_JS)
+}
+async fn fittext_js() -> Response<Body> {
+    script(FITTEXT_JS)
 }
 async fn fontfaces_js() -> Response<Body> {
     script(FONTFACES_JS)

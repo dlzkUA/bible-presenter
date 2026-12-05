@@ -439,6 +439,16 @@ body.bibleTab #slideSizeBar { display: none; }
 #songLayoutBar label { margin: 0; font-size: 12.5px; color: var(--sub0); }
 #songLayoutBar select { width: 64px; height: 30px; }
 .songLayoutSep { width: 1px; height: 18px; background: var(--hair-2); margin: 0 4px; }
+/* Spelling check findings, under the song's layout bar */
+#spellPanel { border: 1px solid var(--hair-2); border-radius: var(--r-md, 10px); padding: 10px 12px; margin: 0 0 14px; max-height: 340px; overflow: auto; }
+#spellPanel .spellHead { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+#spellPanel .spellItem { padding: 8px 0; border-top: 1px solid var(--hair-2); }
+#spellPanel .spellWhere { font-size: 11.5px; color: var(--muted); }
+#spellPanel .spellCtx { margin: 2px 0; }
+#spellPanel .spellCtx mark { background: rgba(243, 139, 168, .25); color: inherit; border-bottom: 2px solid #f38ba8; border-radius: 2px; }
+#spellPanel .spellMsg { font-size: 12.5px; color: var(--sub0); }
+#spellPanel .spellBtns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+#spellPanel .spellBtns .btn { height: 26px; padding: 0 10px; font-size: 12.5px; }
 
 /* Song sections. Every kind of part has its colour (set from script.js as
    --sec-rgb): it washes in from the left of the header, names the part, and
@@ -601,6 +611,17 @@ body.resizingStrip { user-select: none; cursor: ns-resize; }
 .plItem.dragging { opacity: .45; cursor: grabbing; }
 .plItem.dropBefore { box-shadow: -3px 0 0 var(--blue), var(--sh-sm); }
 .plItem.dropAfter { box-shadow: 3px 0 0 var(--blue), var(--sh-sm); }
+/* Song editor: dragging slides and parts into a new order */
+.secGrip { display: inline-flex; align-items: center; cursor: grab; color: var(--sub0); padding: 2px; }
+.secGrip:hover { opacity: 1; }
+.secGrip:active { cursor: grabbing; }
+#sectionsContainer .slideCard[draggable="true"] { cursor: grab; }
+#sectionsContainer .slideCard.dragging, .sectionBlock.dragging { opacity: .45; }
+#sectionsContainer .slideCard.dropBefore { box-shadow: -4px 0 0 var(--blue); }
+#sectionsContainer .slideCard.dropAfter { box-shadow: 4px 0 0 var(--blue); }
+.sectionBlock.dropBefore { box-shadow: 0 -3px 0 var(--blue); }
+.sectionBlock.dropAfter { box-shadow: 0 3px 0 var(--blue); }
+.sectionBlock.dropInto { outline: 2px dashed var(--blue); outline-offset: 2px; }
 .plItem .plItemType { font-size: 11px; font-weight: 600; color: var(--muted); display: flex; align-items: center; gap: 5px; }
 .plItem .plItemTitle { color: var(--text-strong); font-size: 12.5px; font-weight: 500; line-height: 1.35; overflow: hidden;
   display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }

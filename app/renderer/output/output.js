@@ -43,6 +43,7 @@
 
 
     function applyThemeTo(layer, theme) {
+      layer._theme = theme || null;
       if (!theme) {
         THEME_VARS.forEach(v => layer.style.removeProperty(v));
         layer.dataset.font = "";
@@ -68,7 +69,9 @@
     function renderInto(layer, payload) {
       const textEl = layer.querySelector(".verseText");
       const refEl = layer.querySelector(".verseRef");
-      if (payload.theme !== undefined) applyThemeTo(layer, payload.theme);
+      // Every slide starts from the theme's own size: a size fitted to the
+      // previous slide on this layer must not carry over.
+      applyThemeTo(layer, payload.theme !== undefined ? payload.theme : layer._theme);
       textEl.textContent = "";
       const linesArr = String(payload.text || "").split("\n");
       linesArr.forEach((ln, i) => {
@@ -159,12 +162,29 @@
         await window.bpFonts.ready(next.dataset.font, !!next.dataset.bold, payload.text, 1500);
         if (my !== seq) return;
       }
+      fitLayer(next);
       // Crossfade: the new layer fades in on top while the old fades out.
       const out = layers[active];
       next.classList.add("visible");
       out.classList.remove("visible");
       active = 1 - active;
       window.retireLayer(out, dur, ".fullVideo", ".slideImage");
+    });
+
+    // "Fit text to the screen": the theme size is the largest; a long slide
+    // is made smaller until it fits (app/shared/fittext.js).
+    function fitLayer(layer) {
+      const t = layer._theme;
+      const txt = layer.querySelector(".verseText");
+      if (!t || !t.autoFit || layer.classList.contains("imageSlide") || !txt.textContent.trim()) return;
+      const maxPx = ((t.fontSize || 56) / 1080) * window.innerHeight;
+      window.bpFitText(layer, [txt, layer.querySelector(".verseRef")], "--theme-size", maxPx);
+    }
+    // The projector window can change size (moved to another screen).
+    let refitTimer = 0;
+    window.addEventListener("resize", () => {
+      clearTimeout(refitTimer);
+      refitTimer = setTimeout(() => layers.forEach(l => { applyThemeTo(l, l._theme); fitLayer(l); }), 150);
     });
 
     window.slideApi.onClear(() => {

@@ -614,6 +614,8 @@ fn theme_fields(t: &Value, imported: bool) -> Value {
         "lineHeight": num_or(t, "lineHeight", 1.3),
         "lineGap": num_or(t, "lineGap", 0.0),
         "shadow": t.get("shadow") != Some(&json!(false)),
+        // "Fit text to the screen": fontSize is then the largest size.
+        "autoFit": truthy("autoFit"),
         "target": s_or("target", "both"),
         "bgFile": if imported { Value::Null } else { t.get("bgFile").filter(|v| v.as_str().map(|s| !s.is_empty()).unwrap_or(false)).cloned().unwrap_or(Value::Null) },
         "bgType": t.get("bgType").filter(|v| v.as_str().map(|s| !s.is_empty()).unwrap_or(false)).cloned().unwrap_or(Value::Null),
