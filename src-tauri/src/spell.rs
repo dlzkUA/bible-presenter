@@ -38,7 +38,7 @@ pub fn check(arg: &Value) -> Result<Value, String> {
     let mut body = format!("text={}&language={}", form_encode(text), form_encode(&lang));
     if lang == "auto" {
         // Languages with several variants need one picked when guessing.
-        body.push_str("&preferredVariants=en-US%2Cpt-BR%2Cde-DE%2Cnl-NL%2Cca-ES");
+        body.push_str("&preferredVariants=en-US%2Cpt-BR%2Cde-DE");
     }
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(20))

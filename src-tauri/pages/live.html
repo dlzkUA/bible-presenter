@@ -107,6 +107,7 @@ function applyTextStyle(l,theme){
     set("--line",String(ST.lineHeight||1.25));
     set("--shadow",shadowCss(ST.shadow,ST.shadowStrength));
     set("--stroke",(ST.outlineWidth||0)+"px"); set("--stroke-color",ST.outlineColor||"#000");
+    l.style.fontStyle = ST.italic ? "italic" : "normal";
     set("--align",ST.align||"center");
   } else {
     const t=theme||{};
@@ -121,7 +122,8 @@ function applyTextStyle(l,theme){
     set("--spacing",(t.letterSpacing??0)+"em");
     set("--line",String(t.lineHeight??1.3));
     set("--shadow",shadowCss(t.shadow!==false,ST.shadowStrength));
-    set("--stroke",(ST.outlineWidth||0)+"px"); set("--stroke-color",ST.outlineColor||"#000");
+    set("--stroke",(t.outline?(t.outlineWidth||0):0)+"px"); set("--stroke-color",t.outlineColor||"#000");
+    l.style.fontStyle = t.italic ? "italic" : "normal";
     set("--align",t.align||"center");
   }
 }
@@ -137,6 +139,7 @@ function fitLayer(l){
 let refitTimer=0;
 window.addEventListener("resize",()=>{clearTimeout(refitTimer);refitTimer=setTimeout(()=>layers.forEach(l=>{if(l._fit&&l._sizeVh){l.style.setProperty("--size",l._sizeVh+"vh");fitLayer(l);}}),150);});
 function render(l,p){
+  reuseLayer(l);
   ST = pickStyle(p);                       // song or bible look
   applyPageBg(ST);
   applyPosition(l, ST);
@@ -184,7 +187,9 @@ function render(l,p){
   } else {
     parts.forEach((ln,i)=>{
       const wrap=document.createElement("div");
-      if(i>0) wrap.style.marginTop=(ST.bars?0.18:0)+"em";
+      // The projector theme's gap between lines, when that look is used.
+      const gap=!ST.useOwnTheme&&p.theme&&p.theme.lineGap?"calc("+p.theme.lineGap+"*var(--size,4vh))":(ST.bars?0.18:0)+"em";
+      if(i>0) wrap.style.marginTop=gap;
       const span=document.createElement("span"); span.className="ln"; span.setAttribute("style",barCss); span.textContent=ln;
       wrap.appendChild(span); txt.appendChild(wrap);
     });
@@ -216,10 +221,11 @@ function render(l,p){
     ref.style.display="block";
   } else ref.style.display="none";
 }
-let seq=0;
+let seq=0, fadeMs=300;
 async function show(p){
   const my=++seq;
   const dur=Math.max(0,Number(p.transitionMs??300));
+  if(!p.__restyle) fadeMs=dur;            // what "hide" fades with
   layers.forEach(l=>l.style.setProperty("--trans",dur+"ms"));
   const next=layers[1-active];
   render(next,p);
@@ -249,9 +255,14 @@ bpLink("", {
   // being dragged sends many a second). A picture or clip has no look to
   // change, and redrawing it would start the clip from the beginning.
   style:(d)=>{STYLES=d;applyPageBg(lastPayload?pickStyle(lastPayload):undefined);
-    if(lastPayload&&!lastPayload.video&&!lastPayload.image)show(Object.assign({},lastPayload,{transitionMs:0}));},
+    if(lastPayload&&!lastPayload.video&&!lastPayload.image)show(Object.assign({},lastPayload,{transitionMs:0,__restyle:true}));},
   slide:(p)=>{lastPayload=p;show(p);},
-  clear:()=>{seq++;lastPayload=null;if(BG)BG.clear();layers.forEach(l=>{l.classList.remove("visible");[l.querySelector(".fullv")].forEach(v=>{if(!v)return;v.pause();if(v.src){v.removeAttribute("src");v.load();}});const im=l.querySelector(".fulli");if(im)im.remove();});},
+  // Hiding fades out like a slide change, a little slower so the words
+  // leave gently; a picture or clip goes with its layer, not before it.
+  clear:()=>{seq++;lastPayload=null;
+    const fade=fadeMs>0?Math.max(fadeMs,700):0;
+    if(BG)BG.clear(fade);
+    layers.forEach(l=>{l.style.setProperty("--trans",fade+"ms");l.classList.remove("visible");retireLayer(l,fade,".fullv",".fulli");});},
 });
 applyPageBg();
 </script></body></html>

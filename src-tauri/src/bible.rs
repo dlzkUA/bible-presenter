@@ -47,6 +47,9 @@ pub struct Translation {
     /// Parsed books, sorted in canonical order (not stored).
     #[serde(skip)]
     pub parsed: Vec<Book>,
+    /// Every verse prepared for search, made on the first search (not stored).
+    #[serde(skip)]
+    search_text: once_cell::sync::OnceCell<Vec<Vec<Vec<String>>>>,
 }
 
 // Older files can hold nulls where a verse or chapter was missing.
@@ -298,6 +301,15 @@ pub fn handle(app: &AppHandle, st: &AppState, ch: &str, arg: &Value) -> Option<R
             let Some(text) = b.chapters.get(c - 1).and_then(|ch| ch.get(v - 1)) else { return Ok(Value::Null) };
             Ok(json!({ "translationName": t.name, "bookName": local_book_name(st, &t, b), "chapter": c, "verse": v, "text": text }))
         })(),
+        // A whole chapter at once: the verse list used to ask for every verse
+        // by itself, 176 requests for Psalm 119.
+        "bible:getChapter" => (|| {
+            let t = load_translation(st, str_of(arg, "translationId"))?;
+            let Some(b) = t.book(str_of(arg, "osis")) else { return Ok(Value::Null) };
+            let c = arg["chapter"].as_u64().unwrap_or(0) as usize;
+            let Some(verses) = c.checked_sub(1).and_then(|i| b.chapters.get(i)) else { return Ok(Value::Null) };
+            Ok(json!({ "translationName": t.name, "bookName": local_book_name(st, &t, b), "osis": b.osis, "chapter": c, "verses": verses }))
+        })(),
         "bible:searchText" => search(st, arg),
         "bible:getBookList" => load_translation(st, str_of(arg, "translationId")).map(|t| {
             json!(t.parsed.iter().map(|b| json!({ "osis": b.osis, "name": local_book_name(st, &t, b), "chapterCount": b.chapters.len() })).collect::<Vec<_>>())
@@ -333,12 +345,32 @@ pub fn handle(app: &AppHandle, st: &AppState, ch: &str, arg: &Value) -> Option<R
     Some(r)
 }
 
-fn search_norm(s: &str) -> String {
-    s.to_lowercase().replace(['\u{2018}', '\u{2019}', '\u{02BC}'], "'").replace('\u{0301}', "")
+// Lower case, one kind of apostrophe, no stress marks, and punctuation as
+// spaces: "Бог, мир" is found by "бог мир".
+pub(crate) fn search_norm(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut space = true;
+    for c in s.chars().flat_map(char::to_lowercase) {
+        let c = match c {
+            '\u{2018}' | '\u{2019}' | '\u{02BC}' | '`' => '\'',
+            '\u{0301}' => continue,
+            c => c,
+        };
+        if c.is_alphanumeric() || c == '\'' {
+            out.push(c);
+            space = false;
+        } else if !space {
+            out.push(' ');
+            space = true;
+        }
+    }
+    out.truncate(out.trim_end().len());
+    out
 }
 
 // Full-text search: most of the time the operator remembers a phrase, not
-// where the verse is.
+// where the verse is, and not always word for word. Verses with the exact
+// phrase come first, then verses that have all its words in any order.
 pub(crate) fn search(st: &AppState, arg: &Value) -> R {
     let q = str_of(arg, "query").trim().to_lowercase();
     if q.chars().count() < 2 {
@@ -347,20 +379,43 @@ pub(crate) fn search(st: &AppState, arg: &Value) -> R {
     let t = load_translation(st, str_of(arg, "translationId"))?;
     let cap = arg["limit"].as_u64().filter(|n| *n > 0).unwrap_or(200).clamp(1, 500) as usize;
     let needle = search_norm(&q);
-    let mut out = Vec::new();
-    for b in &t.parsed {
-        let name = local_book_name(st, &t, b);
+    if needle.is_empty() {
+        return Ok(json!([]));
+    }
+    let words: Vec<&str> = needle.split(' ').collect();
+    // Prepared once per translation: lower-casing 31,000 verses on every
+    // keystroke was most of a search's time.
+    let prepared = t.search_text.get_or_init(|| {
+        t.parsed.iter().map(|b| b.chapters.iter().map(|ch| ch.iter().map(|v| search_norm(v)).collect()).collect()).collect()
+    });
+    let (mut exact, mut loose) = (Vec::new(), Vec::new());
+    'scan: for (bi, b) in t.parsed.iter().enumerate() {
         for (c, ch) in b.chapters.iter().enumerate() {
             for (v, text) in ch.iter().enumerate() {
-                if !text.is_empty() && search_norm(text).contains(&needle) {
-                    out.push(json!({ "osis": b.osis, "bookName": name, "chapter": c + 1, "verse": v + 1, "text": text }));
-                    if out.len() >= cap {
-                        return Ok(json!(out));
+                let norm = &prepared[bi][c][v];
+                if text.is_empty() {
+                    continue;
+                }
+                if norm.contains(&needle) {
+                    exact.push((bi, c, v));
+                    if exact.len() >= cap {
+                        break 'scan;
                     }
+                } else if words.len() > 1 && loose.len() < cap && words.iter().all(|w| norm.contains(w)) {
+                    loose.push((bi, c, v));
                 }
             }
         }
     }
+    let out: Vec<Value> = exact
+        .into_iter()
+        .chain(loose)
+        .take(cap)
+        .map(|(bi, c, v)| {
+            let b = &t.parsed[bi];
+            json!({ "osis": b.osis, "bookName": local_book_name(st, &t, b), "chapter": c + 1, "verse": v + 1, "text": b.chapters[c][v] })
+        })
+        .collect();
     Ok(json!(out))
 }
 
@@ -538,6 +593,14 @@ fn decode_entities(s: &str) -> String {
 }
 
 fn strip_tags(s: &str) -> String {
+    // Most verses are plain text: no tags, entities, circled note marks or
+    // runs of spaces. Those skip the five passes below (a Bible is ~31,000 verses).
+    let plain = !s.contains(['<', '&'])
+        && !s.chars().any(|c| ('\u{2460}'..='\u{2473}').contains(&c) || ('\u{24B6}'..='\u{24E9}').contains(&c) || (c.is_whitespace() && c != ' '))
+        && !s.contains("  ");
+    if plain {
+        return s.trim().to_string();
+    }
     let s = RE_NOTE.replace_all(s, "");
     let s = RE_TAG.replace_all(&s, " ");
     let s = decode_entities(&s);
@@ -699,13 +762,32 @@ static RE_IS_Z: Lazy<Regex> = Lazy::new(|| re(r"<BIBLEBOOK\b"));
 static RE_IS_B: Lazy<Regex> = Lazy::new(|| re(r"<book\b[^>]*number="));
 static RE_IS_O: Lazy<Regex> = Lazy::new(|| re(r"<osis\b|<osisText\b"));
 
+/// The text of an XML file in the encoding it is written in: UTF-8, UTF-16
+/// (by its first bytes), or what the declaration names. Many older Russian and
+/// Ukrainian files are windows-1251 and used to import as rows of "�".
+fn decode_xml(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+    if let Some((enc, skip)) = encoding_rs::Encoding::for_bom(bytes) {
+        return enc.decode_without_bom_handling(&bytes[skip..]).0;
+    }
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.into();
+    }
+    static RE_ENC: Lazy<Regex> = Lazy::new(|| re(r#"^\s*<\?xml[^>]*\bencoding\s*=\s*["']([A-Za-z0-9._:-]+)["']"#));
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(300)]);
+    let named = RE_ENC.captures(&head).and_then(|c| encoding_rs::Encoding::for_label(c[1].as_bytes())).filter(|e| *e != encoding_rs::UTF_8);
+    match named {
+        Some(enc) => enc.decode_without_bom_handling(bytes).0,
+        None => String::from_utf8_lossy(bytes),
+    }
+}
+
 /// Imports a translation into the app's own format:
 /// { id, name, books: { Gen: { canonicalId, osis, name, chapters: [[verse…]…] } } }.
 /// `base_name` gives downloads a stable id (the catalogue file name rather
 /// than the temp file the download was saved to).
 pub fn import_bible_xml(xml_path: &Path, canon: &[CanonBook], out_dir: &Path, base_name: Option<&str>) -> R {
     let bytes = crate::store::read_limited(xml_path, crate::store::MAX_XML)?;
-    let xml = String::from_utf8_lossy(&bytes);
+    let xml = decode_xml(&bytes);
     let base = base_name.map(String::from).unwrap_or_else(|| stem(&xml_path.to_string_lossy()));
     let mut books = Map::new();
     let mut title: Option<String> = None;

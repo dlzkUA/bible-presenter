@@ -1,6 +1,6 @@
 [package]
 name = "bible-presenter"
-version = "3.0.3"
+version = "3.0.4"
 edition = "2024"
 
 [dependencies]
@@ -9,6 +9,7 @@ axum = { version = "0.8.9", features = ["ws"] }
 base64 = "0.23.1"
 chrono = "0.4.45"
 dirs = "7.0.0"
+encoding_rs = "0.8.35"
 futures-util = "0.3.34"
 getrandom = "0.4.3"
 hex = "0.4.3"

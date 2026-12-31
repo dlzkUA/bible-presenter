@@ -69,6 +69,9 @@ struct Inner {
     /// Where presentation slides live, for the covers in the phone's library.
     media_dir: Option<PathBuf>,
     pres_dir: Option<PathBuf>,
+    /// Counts starts, so the keep-alive task of an earlier run ends even when
+    /// the same port is started again.
+    run: u64,
 }
 
 #[derive(Clone)]
@@ -93,6 +96,7 @@ impl Default for Remote {
             last_error: String::new(),
             media_dir: None,
             pres_dir: None,
+            run: 0,
         })))
     }
 }
@@ -286,14 +290,19 @@ impl Remote {
             .into_make_service_with_connect_info::<SocketAddr>();
         let running = sse::serve_connect_info(port, router)?;
         let actual = running.port;
-        self.0.lock().running = Some(running);
-        self.0.lock().last_error.clear();
+        let run = {
+            let mut i = self.0.lock();
+            i.running = Some(running);
+            i.last_error.clear();
+            i.run += 1;
+            i.run
+        };
         let me = self.clone();
         tauri::async_runtime::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(20)).await;
                 let mut i = me.0.lock();
-                if i.running.as_ref().map(|r| r.port) != Some(actual) {
+                if i.running.is_none() || i.run != run {
                     break;
                 }
                 sse::send_all(&mut i.clients, ": ping\n\n", None);
@@ -554,12 +563,18 @@ async fn cover(State(r): State<Remote>, headers: HeaderMap, AxPath(id): AxPath<S
     }
 }
 
+/// A JPEG preview, at most `width` wide and the right way up: phone photos are
+/// stored sideways with a note saying how to turn them.
 pub fn make_thumb(path: &std::path::Path, width: u32) -> Option<Vec<u8>> {
-    let img = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?;
-    let img = if img.width() > width { img.resize(width, width * 4, image::imageops::FilterType::Triangle) } else { img };
-    let rgb = img.to_rgb8();
+    use image::metadata::Orientation as O;
+    use image::ImageDecoder;
+    let mut decoder = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_decoder().ok()?;
+    let orientation = decoder.orientation().unwrap_or(O::NoTransforms);
+    let mut img = image::DynamicImage::from_decoder(decoder).ok()?;
+    img.apply_orientation(orientation);
+    let img = if img.width() > width { img.thumbnail(width, width * 4) } else { img };
     let mut out = Vec::new();
     let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 72);
-    rgb.write_with_encoder(enc).ok()?;
+    img.to_rgb8().write_with_encoder(enc).ok()?;
     Some(out)
 }

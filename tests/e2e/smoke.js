@@ -37,6 +37,27 @@ await step("bible", async () => {
   await check(/so loved the world/.test(s) && /@John 3:16$/.test(s), "typed reference puts the verse on screen: " + s);
 });
 
+// Every channel the interface calls must exist in the core: the spelling check
+// shipped in 3.0.3 wired to the wrong command and never worked.
+await step("spelling", async () => {
+  let msg = "";
+  try { await window.songsApi.spellCheck(""); } catch (e) { msg = e.message; }
+  await check(!msg, "spelling check answers " + msg);
+});
+
+// Looking something up while a verse is on screen must not change what Next shows.
+await step("bible reading goes on", async () => {
+  const input = document.getElementById("refSearch");
+  input.value = "Gen 1:1";
+  click("btnRefGo");
+  await until(() => document.querySelector("#verseList .verseRow.active[data-v='1']") && document.getElementById("previewText").textContent);
+  await sleep(200);
+  document.activeElement && document.activeElement.blur();
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  await sleep(500);
+  await check(/@John/.test(await last()), "Next stays with the verse on screen: " + (await last()));
+});
+
 await step("song", async () => {
   document.querySelector('.nav-tab[data-view="songsView"]').click();
   click("btnPasteSong");

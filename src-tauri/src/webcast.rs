@@ -262,6 +262,10 @@ impl Webcast {
 
     pub fn stop(&self) {
         let mut i = self.0.lock();
+        // Switching the output off takes the words off the broadcast; the
+        // pages kept showing the last slide until it was switched on again.
+        sse::send_all(&mut i.clients, &sse::event("clear", &json!({})), Some(TAG_STREAM));
+        sse::send_all(&mut i.clients, &sse::event("stageClear", &json!({})), Some(TAG_STAGE));
         i.clients.clear(); // ends every event stream, so the server can close
         // What was up when the output went off is not what is up when it comes
         // back: the projector may have been cleared meanwhile, and nothing is
@@ -328,14 +332,18 @@ fn first_messages(i: &Inner, stage: bool) -> Vec<String> {
     let mut first = vec!["retry: 2000\n\n".to_string()];
     if stage {
         first.push(sse::event("stage", &Webcast::stage_payload(i)));
-        if let Some(s) = &i.last_stage {
-            first.push(sse::event("stageSlide", s));
-        }
+        first.push(match &i.last_stage {
+            Some(s) => sse::event("stageSlide", s),
+            None => sse::event("stageClear", &json!({})),
+        });
     } else {
         first.push(sse::event("style", &i.style));
-        if let Some(p) = &i.last_payload {
-            first.push(sse::event("slide", p));
-        }
+        // "clear" is said too: a page that was cut off while the screen was
+        // cleared would otherwise keep the old words up after reconnecting.
+        first.push(match &i.last_payload {
+            Some(p) => sse::event("slide", p),
+            None => sse::event("clear", &json!({})),
+        });
     }
     first
 }

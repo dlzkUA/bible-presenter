@@ -10,6 +10,11 @@ function toFileUrl(p) {
   // Files on disk are shown through the app's asset protocol (see bridge.js).
   return window.bp.fileUrl(p);
 }
+// Tiles in the Media and background grids: a small copy of the picture, not
+// the 12-megapixel original (see localmedia.rs).
+function toThumbUrl(p) {
+  return window.bp.thumbUrl ? window.bp.thumbUrl(p) : window.bp.fileUrl(p);
+}
 
 // In-app dialogs (Electron disables native window.prompt/confirm).
 //
@@ -129,6 +134,9 @@ function appConfirm(message) {
     ov.style.display = "flex";
     const ok = document.getElementById("dlgOk");
     const cancel = document.getElementById("dlgCancel");
+    // The keyboard goes to the question: left in a text field behind it, Enter
+    // and Esc went into the lyrics instead of answering.
+    ok.focus();
     const cleanup = () => { ov.style.display = "none"; ok.onclick = null; cancel.onclick = null; };
     ok.onclick = () => { cleanup(); resolve(true); };
     cancel.onclick = () => { cleanup(); resolve(false); };
@@ -152,6 +160,9 @@ function switchTab(viewId) {
   if (sb) sb.style.display = "";
   const sa = document.getElementById(SIDEBAR_ACTIONS[viewId]);
   if (sa) sa.style.display = "";
+  // The preview was laid out while its tab was hidden (clientHeight 0), so
+  // its fitted size is stale after a window resize on another tab.
+  if (viewId === "bibleView") updatePreviewStyle();
 }
 
 document.querySelectorAll(".nav-tab").forEach(tab => {
@@ -225,12 +236,13 @@ function peekNextSlideText() {
       if (!n) return playbackQueue.fromPlaylist ? nextPlaylistLabel() : "";
       return typeof n === "string" ? n : (n.text || "");
     }
-    if (playbackQueue.type === "plMedia") return nextPlaylistLabel();
-    if (playbackQueue.type === "bible" && currentBook) {
-      const nextV = currentVerse + 1;
-      if (nextV > (playbackQueue.count || 0)) return "";
-      const row = verseList.querySelector(`.verseRow[data-v="${nextV}"] .vt`);
-      return row ? row.textContent : "";
+    if (playbackQueue.type === "plMedia" || playbackQueue.type === "gap") return nextPlaylistLabel();
+    if (playbackQueue.type === "bible") {
+      if (playbackQueue.verses && playbackQueue.verses.length > 1) {
+        const last = playbackQueue.verses[playbackQueue.verses.length - 1];
+        return playbackQueue.texts[last] || "";
+      }
+      return playbackQueue.texts[playbackIndex + 1] || "";
     }
   } catch (e) {}
   return "";
@@ -249,12 +261,17 @@ function nextPlaylistLabel() {
 }
 function playlistItemLabel(item) {
   if (!item) return "";
-  if (item.type === "bible") return `${item.bookName} ${item.chapter}:${item.verse}`;
+  if (item.type === "bible") {
+    const vs = Array.isArray(item.verses) ? item.verses : null;
+    return `${item.bookName} ${item.chapter}:${vs && vs.length > 1 ? formatVerseRange(vs) : item.verse}`;
+  }
   if (item.type === "announcement") return item.title || (item.text || "").slice(0, 40) || window.i18n.t("Об'ява");
   return item.title || "";
 }
 
-function showOnOutput(payload) {
+// `keep`: the same slide again (another background, the words taken off), so
+// the card marked as on screen stays the one it was.
+function showOnOutput(payload, keep) {
   // Tag the slide kind so the stream can apply its own look per content type.
   if (!payload.kind) {
     payload.kind = payload.reference ? "bible" : (payload.image || payload.video) ? "media" : "song";
@@ -266,7 +283,9 @@ function showOnOutput(payload) {
   payload.transitionMs = getTransitionMs();
   lastShownPayload = payload;
   screenVisible = true;
+  if (!keep) onScreen = playbackQueue && playbackIndex >= 0 ? { q: playbackQueue, i: playbackIndex } : null;
   window.outputApi.showSlide(payload);
+  updateLiveMarks();
   remoteSync();
 }
 
@@ -276,7 +295,7 @@ function showOnOutput(payload) {
 function reshowForBackground() {
   if (!lastShownPayload || !screenVisible) return;
   if (lastShownPayload.image || lastShownPayload.video) return;
-  showOnOutput({ ...lastShownPayload, theme: lastBaseTheme });
+  showOnOutput({ ...lastShownPayload, theme: lastBaseTheme }, true);
 }
 
 function toggleScreen(mode) {
@@ -289,6 +308,9 @@ function toggleScreen(mode) {
     window.outputApi.showSlide(lastShownPayload);
     screenVisible = true;
   }
+  // "Show" also brings back a projector window that was closed by accident.
+  if (mode === "show") window.outputApi.reveal().catch(() => {});
+  updateLiveMarks();
   remoteSync();
 }
 
@@ -299,6 +321,12 @@ function clearScreen() {
   // previous song/presentation until the operator explicitly shows something.
   playbackQueue = null;
   playbackIndex = -1;
+  onScreen = null;
+  // Nothing is on screen any more: "Show" must not bring the cleared slide
+  // back, and the phone must not keep showing it as live.
+  lastShownPayload = null;
+  lastBaseTheme = undefined;
+  updateLiveMarks();
   remoteSync();
 }
 document.getElementById("globalClear").addEventListener("click", clearScreen);
@@ -306,9 +334,11 @@ document.getElementById("globalClear").addEventListener("click", clearScreen);
 // Clear the WORDS but keep the background running. Between songs the room
 // should not drop to black — the loop keeps going, the text simply goes away.
 function clearText() {
-  const base = lastShownPayload && !lastShownPayload.image && !lastShownPayload.video
+  // Nothing is on screen: clearing the words must not switch the screen on.
+  if (!screenVisible || !lastShownPayload) return;
+  const base = !lastShownPayload.image && !lastShownPayload.video
     ? { ...lastShownPayload, theme: lastBaseTheme } : {};
-  showOnOutput({ ...base, text: "", reference: undefined });
+  showOnOutput({ ...base, text: "", reference: undefined }, true);
 }
 document.getElementById("btnClearText").addEventListener("click", clearText);
 document.getElementById("btnClear").addEventListener("click", clearScreen);
@@ -318,6 +348,11 @@ document.getElementById("btnClear").addEventListener("click", clearScreen);
 // ════════════════════════════════════════════════════════════
 let translations = [], currentTranslationId = null, books = [], currentBook = null;
 let currentChapter = 1, currentVerse = 1, currentVerseCount = 0;
+let currentChapterVerses = [];       // texts of the open chapter, for multi-verse preview
+let selectedVerses = new Set();      // 1-based verse numbers picked for a passage
+let verseSelectAnchor = null;        // last clicked verse, for Shift-click ranges
+let verseSelectionKey = "";          // translation|book|chapter the selection belongs to
+let keepVerseSelection = false;      // playlist opening sets the selection before render
 const translationSelect = document.getElementById("translationSelect");
 const bookSearch = document.getElementById("bookSearch2");
 const bookListEl = document.getElementById("bookList");
@@ -426,7 +461,10 @@ async function initBible() {
   translationSelect.value = currentTranslationId;
   await loadBooks();
 }
-translationSelect.addEventListener("change", () => localStorage.setItem("translationId", translationSelect.value));
+translationSelect.addEventListener("change", () => {
+  currentTranslationId = translationSelect.value || null;
+  localStorage.setItem("translationId", translationSelect.value);
+});
 
 
 // ---- Online Bible catalogue: browse and download translations ----
@@ -531,15 +569,20 @@ async function loadBooks() {
     // No books at all: reset the view rather than keep a stale selection.
     books = [];
     currentBook = null;
+    currentChapterVerses = [];
+    selectedVerses.clear();
+    verseSelectAnchor = null;
+    verseSelectionKey = "";
     renderBookList();
     chapterList.innerHTML = "";
     verseList.innerHTML = "";
+    syncVerseSelectionUI();
     previewText.textContent = "";
     return;
   }
   renderBookList();
   const target = currentBook ? (books.find(b => b.osis === currentBook.osis) || books[42] || books[0]) : (books[42] || books[0]);
-  selectBook(target, !currentBook);
+  selectBook(target, !currentBook || target.osis !== currentBook.osis);
 }
 
 function renderBookList(filter = "") {
@@ -553,8 +596,11 @@ function renderBookList(filter = "") {
 
 function selectBook(book, reset = true) {
   if (!book) return;
+  searchMode = false;
+  const changed = !currentBook || currentBook.osis !== book.osis;
   currentBook = book;
-  if (reset) { currentChapter = 1; currentVerse = 1; }
+  if (reset || changed) { currentChapter = 1; currentVerse = 1; }
+  else currentChapter = Math.max(1, Math.min(currentChapter, book.chapterCount || 1));
   renderBookList(bookSearch.value);
   renderChapters();
 }
@@ -564,6 +610,7 @@ function renderChapters() {
   chapterList.innerHTML = Array.from({ length: currentBook.chapterCount }, (_, i) =>
     `<div class="chapItem ${i + 1 === currentChapter ? "active" : ""}" data-c="${i + 1}">${i + 1}</div>`).join("");
   chapterList.querySelectorAll(".chapItem").forEach(el => el.addEventListener("click", async () => {
+    searchMode = false;
     currentChapter = Number(el.dataset.c);
     currentVerse = 1;
     chapterList.querySelectorAll(".chapItem").forEach(e => e.classList.toggle("active", e === el));
@@ -581,41 +628,86 @@ function renderChapters() {
 // chapter's length).
 let renderVersesTicket = 0;
 async function renderVerses() {
-  if (!currentBook) { verseList.innerHTML = ""; return; }
+  if (!currentBook) {
+    currentChapterVerses = [];
+    selectedVerses.clear();
+    verseSelectAnchor = null;
+    verseList.innerHTML = "";
+    syncVerseSelectionUI();
+    return;
+  }
   const ticket = ++renderVersesTicket;
-  const count = await window.bibleApi.getChapterVerseCount(currentTranslationId, currentBook.osis, currentChapter);
-  if (ticket !== renderVersesTicket) return;
-  currentVerseCount = count;
-  if (currentVerse > currentVerseCount) currentVerse = 1;
-
   // Show the verse TEXT next to each number: picking a reference by reading it
   // is far faster than clicking numbers blind and checking the preview.
-  const lang = window.i18n.getLang();
-  const verses = await Promise.all(
-    Array.from({ length: currentVerseCount }, (_, i) =>
-      window.bibleApi.getVerse(currentTranslationId, currentBook.osis, currentChapter, i + 1, lang))
-  );
+  const chapter = await window.bibleApi.getChapter(currentTranslationId, currentBook.osis, currentChapter);
   if (ticket !== renderVersesTicket) return;   // a newer render owns the list now
-  verseList.innerHTML = verses.map((v, i) => `
-    <div class="verseRow ${i + 1 === currentVerse ? "active" : ""}" data-v="${i + 1}">
-      <span class="vn">${i + 1}</span><span class="vt">${esc(v ? v.text : "")}</span>
-    </div>`).join("");
+  const verses = (chapter && chapter.verses) || [];
+  const key = `${currentTranslationId}|${currentBook.osis}|${currentChapter}`;
+  if (key !== verseSelectionKey) {
+    verseSelectionKey = key;
+    if (!keepVerseSelection) { selectedVerses.clear(); verseSelectAnchor = null; }
+  }
+  keepVerseSelection = false;
+  currentChapterVerses = verses;
+  currentVerseCount = verses.length;
+  for (const n of [...selectedVerses]) if (n > currentVerseCount) selectedVerses.delete(n);
+  if (currentVerse > currentVerseCount) currentVerse = 1;
+  verseList.innerHTML = verses.map((v, i) => {
+    const n = i + 1;
+    const sel = selectedVerses.has(n);
+    return `
+    <div class="verseRow ${n === currentVerse ? "active" : ""} ${sel ? "selected" : ""}" data-v="${n}">
+      <input class="versePick" type="checkbox" data-v="${n}" ${sel ? "checked" : ""} title="${esc(window.i18n.t("Вибрати кілька віршів"))}" aria-label="${esc(window.i18n.t("Вибрати кілька віршів"))}" />
+      <span class="vn">${n}</span><span class="vt">${esc(v || "")}</span>
+    </div>`;
+  }).join("");
 
-  verseList.querySelectorAll(".verseRow").forEach(el => {
-    el.addEventListener("click", async () => {
-      currentVerse = Number(el.dataset.v);
-      verseList.querySelectorAll(".verseRow").forEach(e => e.classList.toggle("active", e === el));
+  verseList.querySelectorAll(".verseRow:not(.searchRow)").forEach(el => {
+    const v = Number(el.dataset.v);
+    const pick = el.querySelector(".versePick");
+    if (pick) {
+      pick.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (e.shiftKey && verseSelectAnchor) {
+          const a = Math.min(verseSelectAnchor, v), b = Math.max(verseSelectAnchor, v);
+          for (let n = a; n <= b; n++) selectedVerses.add(n);
+        } else if (selectedVerses.has(v)) selectedVerses.delete(v);
+        else selectedVerses.add(v);
+        verseSelectAnchor = v;
+        currentVerse = v;
+        syncVerseSelectionUI();
+        updatePreview();
+      });
+      pick.addEventListener("dblclick", (e) => e.stopPropagation());
+    }
+    el.addEventListener("click", async (e) => {
+      if (e.target.closest(".versePick")) return;
+      if (e.shiftKey) {
+        const anchor = verseSelectAnchor || currentVerse;
+        const a = Math.min(anchor, v), b = Math.max(anchor, v);
+        for (let n = a; n <= b; n++) selectedVerses.add(n);
+        verseSelectAnchor = v;
+      } else if (e.metaKey || e.ctrlKey) {
+        if (selectedVerses.has(v)) selectedVerses.delete(v); else selectedVerses.add(v);
+        verseSelectAnchor = v;
+      } else {
+        selectedVerses.clear();
+        verseSelectAnchor = v;
+      }
+      currentVerse = v;
+      syncVerseSelectionUI();
       await updatePreview();
     });
     // Double-click sends it straight to the screen — the common case.
-    el.addEventListener("dblclick", async () => {
-      currentVerse = Number(el.dataset.v);
+    el.addEventListener("dblclick", async (e) => {
+      if (e.target.closest(".versePick")) return;
+      currentVerse = v;
       await showCurrentVerse();
     });
   });
+  syncVerseSelectionUI();
   const act = verseList.querySelector(".verseRow.active");
   if (act && act.scrollIntoView) { try { act.scrollIntoView({ block: "nearest" }); } catch (e) {} }
-  remoteSync();   // the phone's verse list needs the texts just loaded
   await updatePreview();
 }
 
@@ -627,19 +719,62 @@ async function updatePreview() {
     previewText.textContent = "";
     return null;
   }
-  const v = await window.bibleApi.getVerse(currentTranslationId, currentBook.osis, currentChapter, currentVerse, window.i18n.getLang());
+  const sel = sortedSelectedVerses();
+  if (sel.length > 1) {
+    const text = sel.map(n => currentChapterVerses[n - 1] || "").filter(Boolean).join("\n");
+    previewText.textContent = text;
+    return { text };
+  }
+  const at = [currentTranslationId, currentBook.osis, currentChapter, currentVerse];
+  const v = await window.bibleApi.getVerse(...at, window.i18n.getLang());
   if (!v) return null;
-  previewText.textContent = v.text;
+  // Another verse was picked while this one was being read: leave its preview.
+  if (currentBook && at.join("|") === [currentTranslationId, currentBook.osis, currentChapter, currentVerse].join("|")) previewText.textContent = v.text;
   return v;
 }
 
-function buildVerseRef(v) {
+function buildVerseRef(v, translationId = currentTranslationId) {
   // The verse reference "Книга глава:вірш" is always shown; with the option
   // on, the translation's abbreviation follows it ("Івана 3:16 UBIO").
   if (!v) return undefined;
   const ref = `${v.bookName} ${v.chapter}:${v.verse}`;
-  const abbr = refAbbrEnabled() ? translationAbbr(currentTranslationId) : "";
+  const abbr = refAbbrEnabled() ? translationAbbr(translationId) : "";
   return abbr ? `${ref} ${abbr}` : ref;
+}
+
+// "16-18", "16, 18", "16-18, 20" — a compact reference for a picked passage.
+function formatVerseRange(nums) {
+  const a = [...new Set((nums || []).map(Number).filter(n => Number.isInteger(n) && n > 0))].sort((x, y) => x - y);
+  if (!a.length) return "";
+  const parts = [];
+  let start = a[0], prev = a[0];
+  const flush = () => { parts.push(start === prev ? String(start) : `${start}-${prev}`); };
+  for (let i = 1; i < a.length; i++) {
+    if (a[i] === prev + 1) { prev = a[i]; continue; }
+    flush();
+    start = prev = a[i];
+  }
+  flush();
+  return parts.join(", ");
+}
+function sortedSelectedVerses() {
+  return [...selectedVerses].filter(n => Number.isInteger(n) && n >= 1 && n <= currentVerseCount).sort((a, b) => a - b);
+}
+function syncVerseSelectionUI() {
+  verseList.querySelectorAll(".verseRow:not(.searchRow)").forEach(el => {
+    const v = Number(el.dataset.v);
+    el.classList.toggle("selected", selectedVerses.has(v));
+    el.classList.toggle("active", v === currentVerse);
+    const cb = el.querySelector(".versePick");
+    if (cb) cb.checked = selectedVerses.has(v);
+  });
+  const bar = document.getElementById("verseSelBar");
+  const count = document.getElementById("verseSelCount");
+  if (bar && count) {
+    const n = selectedVerses.size;
+    bar.hidden = n === 0 || searchMode;
+    count.textContent = n ? tf("Обрано: {n}", { n }) : "";
+  }
 }
 
 // ── Translation abbreviation after the reference ──
@@ -691,8 +826,8 @@ function translationAbbr(id) {
   // What is on screen now picks up the change at once.
   const reshow = () => {
     const p = lastShownPayload;
-    if (!p || !screenVisible || p.kind !== "bible" || !p.reference || !(playbackQueue && playbackQueue.type === "bible")) return;
-    updatePreview().then(v => { if (v) showOnOutput({ text: v.text, reference: buildVerseRef(v), theme: bibleTheme }); }).catch(() => {});
+    if (!p || !screenVisible || p.kind !== "bible" || !p.reference || !(playbackQueue && playbackQueue.type === "bible") || playbackQueue.armed) return;
+    showBibleVerse();
   };
   on.addEventListener("change", () => {
     try { localStorage.setItem(LS_REF_ABBR_ON, on.checked ? "1" : "0"); } catch (e) {}
@@ -708,15 +843,89 @@ function translationAbbr(id) {
   translationSelect.addEventListener("change", sync);
 }
 
+// ── The verse on screen ──
+// What is being read is kept apart from what is open in the Bible tab: the
+// queue holds its own translation, book, chapter and texts. Next used to step
+// through whichever chapter happened to be open, so looking up John 5 while
+// John 3:16 was on screen made Next show John 5:17.
+async function bibleQueue(translationId, osis, chapter, verses) {
+  const d = await window.bibleApi.getChapter(translationId, osis, chapter);
+  if (!d || !d.verses.length) return null;
+  const q = { type: "bible", translationId, osis, chapter, bookName: d.bookName, count: d.verses.length, texts: d.verses };
+  if (Array.isArray(verses)) {
+    const sel = [...new Set(verses.map(Number).filter(n => Number.isInteger(n) && n >= 1 && n <= d.verses.length))].sort((a, b) => a - b);
+    if (sel.length > 1) q.verses = sel;
+  }
+  return q;
+}
+// A picked passage is shown as one slide: the verses joined by line breaks,
+// with a range reference ("Іван 3:16-18"). A single verse stays a single verse.
+function bibleSelectionText(q) {
+  if (!q || !Array.isArray(q.verses) || q.verses.length <= 1) return null;
+  return q.verses.map(n => q.texts[n - 1] || "").filter(Boolean).join("\n");
+}
+function bibleSelectionRef(q) {
+  if (!q || !Array.isArray(q.verses) || q.verses.length <= 1) return null;
+  return buildVerseRef({ bookName: q.bookName, chapter: q.chapter, verse: formatVerseRange(q.verses) }, q.translationId);
+}
+function showBibleVerse() {
+  const q = playbackQueue, i = playbackIndex;
+  const selText = bibleSelectionText(q);
+  showOnOutput({
+    text: selText !== null ? selText : (q.texts[i] || ""),
+    reference: selText !== null ? bibleSelectionRef(q) : buildVerseRef({ bookName: q.bookName, chapter: q.chapter, verse: i + 1 }, q.translationId),
+    theme: bibleTheme,
+  });
+}
+// Is the chapter being read the one open in the Bible tab?
+function bibleViewFollows(q) {
+  return !searchMode && !!currentBook && currentTranslationId === q.translationId && currentBook.osis === q.osis && currentChapter === q.chapter;
+}
+function followLiveVerse() {
+  const q = playbackQueue;
+  const book = books.find(b => b.osis === q.osis);
+  if (!book) return;
+  const sameChapter = currentBook.osis === q.osis && currentChapter === q.chapter;
+  currentBook = book; currentChapter = q.chapter;
+  if (q.verses && q.verses.length > 1) {
+    selectedVerses = new Set(q.verses);
+    currentVerse = q.verses[0];
+  } else {
+    selectedVerses.clear();
+    currentVerse = playbackIndex + 1;
+  }
+  verseSelectAnchor = currentVerse;
+  if (!sameChapter) {
+    keepVerseSelection = true;
+    renderBookList(bookSearch.value);
+    renderChapters();
+    return;
+  }
+  syncVerseSelectionUI();
+  const act = verseList.querySelector(".verseRow.active");
+  if (act && act.scrollIntoView) { try { act.scrollIntoView({ block: "nearest" }); } catch (err) {} }
+  const selText = bibleSelectionText(q);
+  previewText.textContent = selText !== null ? selText : (q.texts[playbackIndex] || "");
+}
+
 async function showCurrentVerse() {
-  const v = await updatePreview();
-  if (!v) return;
-  playbackQueue = { type: "bible", count: currentVerseCount };
-  playbackIndex = currentVerse - 1;
-  showOnOutput({ text: v.text, reference: buildVerseRef(v), theme: bibleTheme });
+  if (!currentTranslationId || !currentBook) return;
+  const sel = sortedSelectedVerses();
+  const verse = sel.length ? sel[0] : currentVerse;
+  const q = await bibleQueue(currentTranslationId, currentBook.osis, currentChapter, sel.length > 1 ? sel : null);
+  if (!q || verse > q.count) return;
+  playbackQueue = q;
+  playbackIndex = verse - 1;
+  showBibleVerse();
 }
 
 bookSearch.addEventListener("input", () => renderBookList(bookSearch.value));
+document.getElementById("btnClearVerseSel")?.addEventListener("click", () => {
+  selectedVerses.clear();
+  verseSelectAnchor = null;
+  syncVerseSelectionUI();
+  updatePreview();
+});
 
 // ---- Quick reference jump: "Івана 3:16", "John 3 16", "Ps 23" ----
 // Typing a reference is the fastest way to reach a verse mid-service; hunting
@@ -745,6 +954,7 @@ async function runTextSearch(q) {
   if (ticket !== searchTicket) return;   // a newer search is on its way
 
   searchMode = true;
+  syncVerseSelectionUI();
   if (!hits.length) {
     input.style.borderColor = "var(--red)";
     setTimeout(() => { input.style.borderColor = ""; }, 1200);
@@ -759,11 +969,18 @@ async function runTextSearch(q) {
   // Highlight the match so the eye lands on it without re-reading the verse.
   // Marked in the verse as it is and escaped afterwards: marking the escaped
   // text missed words with an apostrophe ("ім'я") and broke on "&".
-  const rx = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
+  // A verse found by its words in another order gets each word marked.
+  const escRx = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const rx = new RegExp(escRx(q), "gi");
+  const qWords = q.split(/[^\p{L}\p{N}'’ʼ]+/u).filter(w => w.length > 1);
+  const rxWords = qWords.length ? new RegExp(qWords.map(escRx).join("|"), "giu") : rx;
   const marked = (verse) => {
     const text = String(verse || "");
     let out = "", last = 0;
-    for (const m of text.matchAll(rx)) {
+    rx.lastIndex = 0;
+    const use = rx.test(text) ? rx : rxWords;
+    use.lastIndex = 0;   // test() moved it; matchAll would start after the first match
+    for (const m of text.matchAll(use)) {
       if (!m[0]) break;
       out += esc(text.slice(last, m.index)) + "<mark>" + esc(m[0]) + "</mark>";
       last = m.index + m[0].length;
@@ -786,14 +1003,19 @@ async function runTextSearch(q) {
     const jump = async () => {
       const book = books.find(b => b.osis === el.dataset.osis);
       if (!book) return;
-      selectBook(book, false);
+      currentBook = book;
       currentChapter = Number(el.dataset.c);
       currentVerse = Number(el.dataset.v);
       searchMode = false;
+      renderBookList(bookSearch.value);
       renderChapters();
     };
-    el.addEventListener("click", jump);
-    el.addEventListener("dblclick", async () => { await jump(); await showCurrentVerse(); });
+    // A click waits a moment to see whether it is a double click: opening the
+    // chapter at once put another verse under the pointer, and the second
+    // click sent that one to the screen.
+    let clickTimer = 0;
+    el.addEventListener("click", () => { clearTimeout(clickTimer); clickTimer = setTimeout(jump, 280); });
+    el.addEventListener("dblclick", async () => { clearTimeout(clickTimer); await jump(); await showCurrentVerse(); });
   });
 }
 
@@ -838,11 +1060,14 @@ function kingsAbbr(key) {
 }
 
 async function gotoReference(raw) {
-  const q = String(raw || "").trim();
+  // "John 3:16-18" and "John 3:16, 18" open at their first verse.
+  const q = String(raw || "").trim()
+    .replace(/(\d)\s*[-–—]\s*\d+(?:\s*[:.,]\s*\d+)?\s*$/, "$1")
+    .replace(/(\d\s*[:.,]\s*\d+)\s*[,;]\s*\d.*$/, "$1");
   if (!q || !books.length) return false;
 
   // Split into "name part" and "numbers part" — the numbers are always last.
-  const m = q.match(/^(.+?)[\s.]*(\d+)(?:\s*[:.\s]\s*(\d+))?\s*$/);
+  const m = q.match(/^(.+?)[\s.]*(\d+)(?:\s*[:.,\s]\s*(\d+))?\s*$/);
   const namePart = (m ? m[1] : q).trim().toLowerCase();
   if (!namePart) return false;
 
@@ -902,6 +1127,7 @@ async function gotoReference(raw) {
   // between (selectBook) started a verse load for the previous book's chapter
   // number — which may not exist in the new book — and that stale load later
   // reset the verse to 1: "John 3:16" typed while in Psalm 23 opened John 3:1.
+  searchMode = false;
   currentBook = hit;
   if (m && m[2]) {
     currentChapter = Math.max(1, Math.min(hit.chapterCount, Number(m[2])));
@@ -932,7 +1158,19 @@ async function gotoReference(raw) {
   document.getElementById("btnRefGo").addEventListener("click", go);
   input.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
 }
-translationSelect.addEventListener("change", async () => { currentTranslationId = translationSelect.value; await loadBooks(); });
+translationSelect.addEventListener("change", async () => {
+  if (!currentTranslationId) return;
+  try { await loadBooks(); } catch (e) { appAlert(describeError(e)); return; }
+  // Reading goes on in the translation just chosen, from the same place.
+  const q = playbackQueue;
+  if (!q || q.type !== "bible" || q.translationId === currentTranslationId) return;
+  const next = await bibleQueue(currentTranslationId, q.osis, q.chapter, q.verses);
+  if (!next || playbackQueue !== q) return;
+  next.armed = q.armed; next.fromPlaylist = q.fromPlaylist;
+  playbackQueue = next;
+  playbackIndex = Math.min(playbackIndex, next.count - 1);
+  remoteSync();
+});
 document.getElementById("btnShow")?.addEventListener("click", showCurrentVerse);
 document.getElementById("btnShowBig").addEventListener("click", showCurrentVerse);
 
@@ -941,7 +1179,7 @@ initBible();
 // ════════════════════════════════════════════════════════════
 //  SONGS
 // ════════════════════════════════════════════════════════════
-let songs = [], currentSong = null, liveSongKey = null;
+let songs = [], currentSong = null;
 const songsListItems = document.getElementById("songsListItems");
 const sectionsContainer = document.getElementById("sectionsContainer");
 
@@ -979,7 +1217,7 @@ function groupByCollection(items) {
   return [...groups.entries()].sort((a, b) => {
     if (a[0] === "Без збірки") return 1;
     if (b[0] === "Без збірки") return -1;
-    return a[0].localeCompare(b[0], "uk");
+    return a[0].localeCompare(b[0], window.i18n.getLang());
   });
 }
 
@@ -1010,66 +1248,116 @@ function clearPicked() {
 
 async function refreshSongsList() {
   songs = await window.songsApi.list();
+  const q = songSearchInput.value.trim();
+  if (q) { await runSongSearch(q); return; }
   const groups = groupByCollection(songs);
   songsListItems.innerHTML = groups.map(([col, items]) => `
     <div class="collectionGroup">
       <div class="collectionHeader">${esc(collectionLabel(col))}</div>
-      ${items.map(s => `<div class="songItem ${currentSong && currentSong.id === s.id ? "active" : ""}" data-id="${esc(s.id)}" title="${esc(window.i18n.t("ПКМ — видалити"))}">${esc(s.title)}</div>`).join("")}
+      ${items.map(s => songItemHtml(s)).join("")}
     </div>`).join("");
-  // Restore the visual state of a multi-selection across re-renders.
-  songsListItems.querySelectorAll(".songItem").forEach(el => {
-    if (pickedSongIds.has(el.dataset.id)) el.classList.add("picked");
-  });
-  updateBulkBar();
+  afterSongListRender();
+}
 
-  songsListItems.querySelectorAll(".songItem").forEach(el => {
-    el.addEventListener("click", (e) => {
-      // Ctrl/Cmd = toggle one, Shift = range. Building a service means adding
-      // six or eight songs at once; one-at-a-time was the slow path.
-      if (e.ctrlKey || e.metaKey) {
-        togglePicked(el);
-        lastPickedId = el.dataset.id;
-        return;
+function songItemHtml(s, line) {
+  const active = currentSong && currentSong.id === s.id ? " active" : "";
+  const picked = pickedSongIds.has(s.id) ? " picked" : "";
+  const sub = line ? `<span class="songHitLine">${esc(line)}</span>` : "";
+  return `<div class="songItem${active}${picked}" data-id="${esc(s.id)}" title="${esc(window.i18n.t("ПКМ — видалити"))}">${esc(s.title)}${sub}</div>`;
+}
+function afterSongListRender() {
+  updateBulkBar();
+}
+
+// ── Song search: title or any line of the lyrics (songindex.rs) ──
+const songSearchInput = document.getElementById("songSearch");
+let songSearchSeq = 0, songSearchTimer = 0;
+async function runSongSearch(q) {
+  const my = ++songSearchSeq;
+  const hits = await window.songsApi.search(q);
+  if (my !== songSearchSeq) return;     // a newer query is on its way
+  songsListItems.innerHTML = hits.length
+    ? hits.map(h => songItemHtml(h, h.line)).join("")
+    : `<div class="songNoHits">${esc(window.i18n.t("Нічого не знайдено"))}</div>`;
+  afterSongListRender();
+}
+songSearchInput.addEventListener("input", () => {
+  clearTimeout(songSearchTimer);
+  songSearchTimer = setTimeout(() => {
+    const q = songSearchInput.value.trim();
+    if (q) runSongSearch(q); else { songSearchSeq++; refreshSongsList(); }
+  }, 150);
+});
+songSearchInput.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && songSearchInput.value) { e.stopPropagation(); songSearchInput.value = ""; songSearchSeq++; refreshSongsList(); }
+  if (e.key === "Enter") { const first = songsListItems.querySelector(".songItem"); if (first) first.click(); }
+});
+
+// One listener for the whole list: a library of a thousand songs used to get
+// two thousand listeners on every refresh.
+songsListItems.addEventListener("click", (e) => {
+  const el = e.target.closest(".songItem");
+  if (!el || !songsListItems.contains(el)) return;
+  // Ctrl/Cmd = toggle one, Shift = range. Building a service means adding
+  // six or eight songs at once; one-at-a-time was the slow path.
+  if (e.ctrlKey || e.metaKey) {
+    togglePicked(el);
+    lastPickedId = el.dataset.id;
+    return;
+  }
+  if (e.shiftKey && lastPickedId) {
+    const all = [...songsListItems.querySelectorAll(".songItem")];
+    const from = all.findIndex(x => x.dataset.id === lastPickedId);
+    const to = all.indexOf(el);
+    if (from >= 0 && to >= 0) {
+      const [a, b] = from < to ? [from, to] : [to, from];
+      for (let i = a; i <= b; i++) {
+        pickedSongIds.add(all[i].dataset.id);
+        all[i].classList.add("picked");
       }
-      if (e.shiftKey && lastPickedId) {
-        const all = [...songsListItems.querySelectorAll(".songItem")];
-        const from = all.findIndex(x => x.dataset.id === lastPickedId);
-        const to = all.indexOf(el);
-        if (from >= 0 && to >= 0) {
-          const [a, b] = from < to ? [from, to] : [to, from];
-          for (let i = a; i <= b; i++) {
-            pickedSongIds.add(all[i].dataset.id);
-            all[i].classList.add("picked");
-          }
-          updateBulkBar();
-          return;
-        }
-      }
-      clearPicked();
-      lastPickedId = el.dataset.id;
-      loadSong(el.dataset.id);
-    });
-    el.addEventListener("contextmenu", async (e) => {
-      e.preventDefault();
-      const s = songs.find(x => x.id === el.dataset.id);
-      if (!s) return;
-      if (!(await appConfirm(tf("Видалити пісню «{name}»?", { name: s.title })))) return;
-      if (currentSong?.id === s.id) {
-        // A save still on its way would write the song back after the delete.
-        clearTimeout(songAutosaveTimer); songAutosaveTimer = null;
-        await songSaveChain;
-      }
-      await window.songsApi.delete(s.id);
-      if (currentSong?.id === s.id) {
-        currentSong = null;
-        document.getElementById("songTitleInput").value = "";
-        refreshSongCollectionOptions("");
-        sectionsContainer.innerHTML = "";
-        setSongSaveStatus("");
-      }
-      await refreshSongsList();
-    });
-  });
+      updateBulkBar();
+      return;
+    }
+  }
+  clearPicked();
+  lastPickedId = el.dataset.id;
+  loadSong(el.dataset.id);
+});
+songsListItems.addEventListener("contextmenu", async (e) => {
+  const el = e.target.closest(".songItem");
+  if (!el || !songsListItems.contains(el)) return;
+  e.preventDefault();
+  const s = songs.find(x => x.id === el.dataset.id);
+  if (!s) return;
+  if (!(await appConfirm(tf("Видалити пісню «{name}»?", { name: s.title })))) return;
+  if (currentSong?.id === s.id) {
+    // A save still on its way would write the song back after the delete.
+    clearTimeout(songAutosaveTimer); songAutosaveTimer = null;
+    await songSaveChain;
+  }
+  await window.songsApi.delete(s.id);
+  pickedSongIds.delete(s.id);
+  forgetSongFromPlayback(s.id);
+  if (currentSong?.id === s.id) {
+    currentSong = null;
+    document.getElementById("songTitleInput").value = "";
+    refreshSongCollectionOptions("");
+    sectionsContainer.innerHTML = "";
+    setSongSaveStatus("");
+  }
+  await refreshSongsList();
+});
+
+// A deleted song must not stay in the clicker queue: Next would keep showing
+// its slides from memory.
+function forgetSongFromPlayback(id) {
+  if (!id) return;
+  if (playbackQueue && playbackQueue.type === "song" && playbackQueue.song && playbackQueue.song.id === id) {
+    playbackQueue = null;
+    playbackIndex = -1;
+  }
+  if (onScreen && onScreen.q && onScreen.q.type === "song" && onScreen.q.song && onScreen.q.song.id === id) onScreen = null;
+  if (currentSong && currentSong.id === id) { selectedSlideKey = null; songMoves = null; }
 }
 
 // Opening a song only moves the highlight. Reading the whole library again
@@ -1104,7 +1392,7 @@ async function refreshSongCollectionOptions(selectValue) {
 songCollectionSelect.addEventListener("change", async () => {
   if (songCollectionSelect.value !== NEW_COLLECTION_VALUE) return;
   const name = await appPrompt(window.i18n.t("Назва нової збірки:"), "");
-  if (name === null || !name.trim()) { await refreshSongCollectionOptions(""); return; }
+  if (name === null || !name.trim()) { await refreshSongCollectionOptions(currentSong?.collection || ""); return; }
   await window.songsApi.addCollection(name.trim());
   await refreshSongCollectionOptions(name.trim());
   scheduleSongAutosave();
@@ -1138,10 +1426,18 @@ async function confirmDiscardSongChanges() {
 }
 // Closing the app: the open song's last edits are saved first; an untitled
 // song with text can't be saved, so the operator is asked before it is lost.
+let closingApp = false;
 window.appLifecycle?.onCloseRequested(async () => {
+  window.appLifecycle.ack();             // the page is alive: no forced close
+  if (closingApp) return;                // the question is already on screen
+  closingApp = true;
   let ok = true;
-  try { ok = await confirmDiscardSongChanges(); } catch (e) { ok = true; }
-  if (ok) window.appLifecycle.quit();
+  try {
+    ok = await confirmDiscardSongChanges();
+    if (ok) await Promise.race([playlistSaveChain, new Promise(r => setTimeout(r, 2000))]);
+  } catch (e) { ok = true; }
+  closingApp = false;
+  if (ok) window.appLifecycle.quit(); else window.appLifecycle.cancelled();
 });
 
 // ── Autosave ──
@@ -1202,6 +1498,7 @@ async function doSaveCurrentSong(manual) {
     song.id = saved.id; song.title = saved.title; song.collection = saved.collection; song.sections = saved.sections;
     savedSongSnapshot = snapshot;
     setSongSaveStatus(songHasUnsavedChanges() ? "" : "Збережено", "ok");
+    if (!isNew) renameInPlaylist(saved.id, title);
     if (listChanged) {
       await refreshSongsList();
       if (document.activeElement !== songCollectionSelect) await refreshSongCollectionOptions(collection);
@@ -1214,6 +1511,15 @@ async function doSaveCurrentSong(manual) {
   }
 }
 
+// A renamed song keeps its new name in the open service plan too.
+function renameInPlaylist(songId, title) {
+  let changed = false;
+  for (const it of (currentPlaylist && currentPlaylist.items) || []) {
+    if (it.type === "song" && it.songId === songId && it.title !== title) { it.title = title; changed = true; }
+  }
+  if (changed) { renderPlaylistStrip(); savePlaylistNow(); }
+}
+
 // Returns true when the song is open, false when it no longer exists, and
 // "cancel" when the operator chose to keep editing the current one.
 async function loadSong(id) {
@@ -1223,7 +1529,6 @@ async function loadSong(id) {
   currentSong = { id, ...song };
   document.getElementById("songTitleInput").value = currentSong.title;
   await refreshSongCollectionOptions(currentSong.collection || "");
-  liveSongKey = null;
   renderSections();
   markSongSaved(currentSong.title, currentSong.collection || "");
   setSongSaveStatus("");
@@ -1237,7 +1542,6 @@ function newSong() {
   currentSong = { id: null, title: "", sections: [{ name: "Куплет 1", slides: [] }] };
   document.getElementById("songTitleInput").value = "";
   refreshSongCollectionOptions("");
-  liveSongKey = null;
   renderSections();
   markSongSaved("", "");
   setSongSaveStatus("");
@@ -1379,8 +1683,13 @@ function renderSections() {
       if (!text.trim()) return;
 
       const lines = text.replace(/\r/g, "").split("\n");
-      const headingCount = lines.filter(l => detectHeading(l.trim())).length;
       const blockCount = text.split(/\n\s*\n/).filter(b => b.trim()).length;
+      // A label we don't know ("(Ты свят)", "И я скажу:") counts only in a
+      // text of several blocks: in a line or two it is simply a lyric.
+      const headingCount = lines.filter((l, i) => {
+        const h = detectHeading(l.trim(), i === 0 || !lines[i - 1].trim());
+        return h && (h.known || blockCount >= 2);
+      }).length;
       const looksLikeWholeSong = headingCount >= 1 || (!ta.value.trim() && blockCount >= 2);
       if (!looksLikeWholeSong) return; // ordinary small edit — leave it alone
 
@@ -1401,7 +1710,7 @@ function renderSections() {
       countEl.textContent = `${slides.length} ${window.i18n.t("сл.")}`;
       grid.innerHTML = slides.map((l, li) => {
         const key = `${si}:${li}`;
-        return `<div class="slideCard ${key === liveSongKey ? "live" : ""}" data-si="${si}" data-li="${li}" data-key="${esc(key)}"${l ? ' draggable="true"' : ""}>
+        return `<div class="slideCard" data-si="${si}" data-li="${li}" data-key="${esc(key)}"${l ? ' draggable="true"' : ""}>
           <div class="slideCardThumb"><span class="slideCardText${l ? "" : " blank"}">${l ? esc(l) : esc(window.i18n.t("(порожній екран)"))}</span></div>
           <div class="slideCardFooter"><span class="num">${li+1}</span><span class="lbl">${esc(displaySectionName(sec.name))}</span></div>
         </div>`;
@@ -1418,15 +1727,15 @@ function renderSections() {
           const fi = flat.findIndex(f => f.key === card.dataset.key);
           // Still the playlist's current song? Then Next at its end moves on.
           const plItem = currentPlaylist && livePlIdx >= 0 ? currentPlaylist.items[livePlIdx] : null;
-          playbackQueue = { type: "song", slides: flat, fromPlaylist: !!(plItem && plItem.type === "song" && plItem.songId === currentSong?.id) };
+          playbackQueue = songQueue(flat, !!(plItem && plItem.type === "song" && plItem.songId === currentSong?.id));
           playbackIndex = fi >= 0 ? fi : 0;
-          liveSongKey = card.dataset.key;
-          sectionsContainer.querySelectorAll(".slideCard").forEach(c => c.classList.toggle("live", c.dataset.key === liveSongKey));
-          showOnOutput({ text: flat[fi >= 0 ? fi : 0].text, theme: songTheme });
+          showOnOutput({ text: flat[playbackIndex].text, theme: songTheme });
         });
       });
     }
-    ta.addEventListener("input", rebuildGrid);
+    // Next shows the words as they are now, not as they were when the song was
+    // started: a typo fixed while it is being sung used to come up anyway.
+    ta.addEventListener("input", () => { rebuildGrid(); syncSongQueue(); });
     block.querySelector(".secToggle").addEventListener("click", () => ta.classList.toggle("collapsed"));
     // Rebuilt from what is on screen, not from the copy in memory: that copy
     // could be a few keystrokes behind, and those keystrokes were lost.
@@ -1439,7 +1748,14 @@ function renderSections() {
       renderSections();
     });
     // Renaming a part (Verse → Chorus) relabels its slide cards at once.
-    block.querySelector(".secNameInput").addEventListener("change", (e) => { sec.name = e.target.value; rebuildGrid(); });
+    block.querySelector(".secNameInput").addEventListener("change", (e) => {
+      sec.name = e.target.value;
+      const c = sectionColor(sec.name);
+      block.style.setProperty("--sec-color", c);
+      block.style.setProperty("--sec-rgb", hexRgb(c));
+      rebuildGrid();
+      syncSongQueue();
+    });
     wireSectionDrag(block, si);
     rebuildGrid();
   });
@@ -1557,15 +1873,49 @@ function reorderSong(mutate) {
     items.forEach((it, li) => remap.set(it.key, `${si}:${li}`));
     return { name: p.name, slides: items.length ? items.map(it => it.text) : [""] };
   });
-  if (liveSongKey) liveSongKey = remap.get(liveSongKey) || null;
   if (selectedSlideKey) selectedSlideKey = remap.get(selectedSlideKey) || null;
-  renderSections();
   // Next / Previous continue from the moved slide in the new order.
-  if (liveSongKey && playbackQueue && playbackQueue.type === "song") {
-    playbackQueue.slides = flattenSong();
-    const i = playbackQueue.slides.findIndex(f => f.key === liveSongKey);
-    if (i >= 0) playbackIndex = i;
+  songMoves = remap;
+  renderSections();
+}
+
+// ── The song being played, and the song open in the editor ──
+// The queue belongs to one song; another one can be opened meanwhile.
+let songMoves = null;   // old slide key → new one, during a drag
+function songQueue(slides, fromPlaylist) {
+  return { type: "song", slides, fromPlaylist, song: currentSong, title: currentSong.title };
+}
+function isOpenSong(q) {
+  return !!q && q.type === "song" && !!currentSong && (q.song === currentSong || (!!q.song.id && q.song.id === currentSong.id));
+}
+// The open song changed (typing, dragging, a part added or removed): the queue
+// takes the new slides and stays on the slide it was on.
+function syncSongQueue() {
+  const moves = songMoves;
+  songMoves = null;
+  const playing = new Set([playbackQueue, onScreen && onScreen.q].filter(isOpenSong));
+  if (!playing.size) return;
+  playing.forEach(q => moveSongQueue(q, flattenSong(), moves));
+  updateLiveMarks();
+  remoteSync();
+}
+function moveSongQueue(q, now, moves) {
+  const old = q.slides;
+  // Where slide i is now; -1 when it is gone.
+  const find = (i) => {
+    if (moves) return now.findIndex(f => f.key === moves.get(old[i].key));
+    if (now[i] && now[i].text === old[i].text) return i;
+    let best = -1;
+    now.forEach((f, j) => { if (f.text === old[i].text && (best < 0 || Math.abs(j - i) < Math.abs(best - i))) best = j; });
+    return best >= 0 ? best : now.length >= old.length ? i : -1;     // its own words were edited
+  };
+  if (onScreen && onScreen.q === q) onScreen.i = old[onScreen.i] ? find(onScreen.i) : -1;
+  if (playbackQueue === q && playbackIndex >= 0 && old[playbackIndex]) {
+    const n = find(playbackIndex);
+    playbackIndex = n >= 0 ? n : Math.min(playbackIndex, now.length) - 1;   // Next shows what took its place
   }
+  q.slides = now;
+  q.title = currentSong.title || q.title;
 }
 
 function wireSlideDrag(card) {
@@ -1659,7 +2009,12 @@ function wireSectionDrag(block, si) {
     scheduleSongAutosave();
   }));
   const plainRender = renderSections;
-  renderSections = function () { plainRender.apply(this, arguments); scheduleSongAutosave(); };
+  renderSections = function () {
+    plainRender.apply(this, arguments);
+    syncSongQueue();
+    updateLiveMarks();
+    scheduleSongAutosave();
+  };
 }
 
 // ── Copy / paste a slide (Ctrl+C, Ctrl+V) ──
@@ -1715,7 +2070,7 @@ function currentLinesPerSlide(sections) {
 }
 
 function reflowSections(sections, lps) {
-  return sections.map(sec => {
+  return mergeAdjacentSections(sections).map(sec => {
     const lines = [];
     for (const sl of sec.slides || []) {
       for (const l of cleanSlideLines(String(sl).split("\n"))) lines.push(...wrapLine(l));
@@ -1863,7 +2218,7 @@ function parseHeading(rawLine) {
   const numbered = (name) => (name === "Куплет" && num) ? name + " " + num : name;
 
   for (const { w, name } of SECTION_LOOKUP) {
-    if (wordPart === w || wordPart === w + "s") return { name: numbered(name), times, known: true };
+    if (wordPart === w || wordPart === w + "s") return { name: numbered(name), times, known: true, num };
   }
   const tokens = wordPart.split(" ");
   if (tokens.length > 5) return null;
@@ -1876,7 +2231,7 @@ function parseHeading(rawLine) {
     const m = wordPart.match(re);
     if (!m) continue;
     const rest = (wordPart.slice(0, m.index) + " " + wordPart.slice(m.index + m[0].length)).split(" ").filter(Boolean);
-    if (rest.every(x => HEADING_MODIFIERS.has(x))) return { name: numbered(name), times, known: true };
+    if (rest.every(x => HEADING_MODIFIERS.has(x))) return { name: numbered(name), times, known: true, num };
   }
   return null;
 }
@@ -1890,12 +2245,19 @@ function matchSectionHeading(rawLine) {
 // carry labels we will never have in a dictionary ("Интермедия", "Post-Chorus",
 // "Ad lib"). Losing them means losing a whole section, so anything that
 // clearly *looks* like a label is kept under the writer's own wording.
-function detectHeading(rawLine) {
+//
+// Such a label must start a block (first line, or after an empty line) unless
+// it is written in capitals: inside a part, "(Ты свят)" is an echo the
+// congregation sings and "И я скажу:" is a lyric, and taking them for labels
+// cut a chorus in two.
+function detectHeading(rawLine, atBlockStart = true) {
   const known = parseHeading(rawLine);
   if (known) return known;
 
   const t = String(rawLine || "").trim();
   if (!t || standaloneRepeat(t)) return null;
+  const letters = t.replace(/[^\p{L}]/gu, "");
+  if (!atBlockStart && !(letters.length >= 2 && letters === letters.toUpperCase() && letters !== letters.toLowerCase())) return null;
 
   // Strong signal: the entire line is wrapped in brackets — [Интермедия], (Vamp).
   const wrapped = t.match(/^[\[\(\{<]\s*([^\]\)\}>]{1,40})\s*[\]\)\}>]$/);
@@ -1979,6 +2341,7 @@ function normalizeSongLines(raw) {
   let blockStart = 0;          // index in `out` where the current block began
   let prevBlock = null;        // [start, end) of the block before the last blank
   let slashOpen = -1;          // index in `out` of a line opened with "/" or "||:"
+  let lastNum = 0;             // last hymnal verse number seen ("1. …", "2. …")
   const isBlank = (i) => !String(out[i] ?? "").trim();
 
   const endBlock = () => {
@@ -1992,8 +2355,9 @@ function normalizeSongLines(raw) {
     if (isEndMarker(t)) continue;               // "Кінець", "Конец", "The End"
 
     // Heading + lyric on one line: "[Verse 1] You call me…", "Припев: Слава Тебе".
+    const atStart = out.length === 0 || isBlank(out.length - 1);
     let m = t.match(/^([\[\(\{][^\]\)\}]{1,40}[\]\)\}])\s*(.+)$/);
-    if (m && detectHeading(m[1]) && !standaloneRepeat(m[1])) { out.push(m[1]); blockStart = out.length; t = m[2].trim(); }
+    if (m && detectHeading(m[1], atStart) && !standaloneRepeat(m[1])) { out.push(m[1]); blockStart = out.length; t = m[2].trim(); }
     else {
       m = t.match(/^([^:]{1,40}):\s*(\S.*)$/);
       if (m && parseHeading(m[1])) { out.push(m[1] + ":"); blockStart = out.length; t = m[2].trim(); }
@@ -2007,12 +2371,14 @@ function normalizeSongLines(raw) {
     }
 
     // Hymnal numbering at the start of a block: "1. Amazing grace…" / "2) …".
+    // Consecutive numbers ("2." right after "1.") also start a verse even
+    // without a blank line between them.
     const num = t.match(/^(\d{1,2})\s*[.)]\s+(\S.*)$/);
-    if (num && (out.length === blockStart || isBlank(out.length - 1))) {
-      out.push("Куплет " + num[1]); blockStart = out.length; t = num[2];
+    if (num && (out.length === blockStart || isBlank(out.length - 1) || (lastNum > 0 && Number(num[1]) === lastNum + 1))) {
+      out.push("Куплет " + num[1]); blockStart = out.length; lastNum = Number(num[1]); t = num[2];
     }
 
-    if (detectHeading(t)) { if (out.length > blockStart) prevBlock = [blockStart, out.length]; out.push(t); blockStart = out.length; slashOpen = -1; continue; }
+    if (detectHeading(t, out.length === 0 || isBlank(out.length - 1))) { if (out.length > blockStart) prevBlock = [blockStart, out.length]; out.push(t); blockStart = out.length; slashOpen = -1; continue; }
 
     // A lone repeat marker repeats the block above it (or, after a blank
     // line, the previous block).
@@ -2073,24 +2439,24 @@ function parseSongText(raw, linesPerSlide) {
   const blocks = [];          // for the heading-less fallback
   let block = [];
 
-  for (const line of lines) {
+  lines.forEach((line, li) => {
     const t = line.trim();
-    const h = t ? detectHeading(t) : null;
+    const h = t ? detectHeading(t, li === 0 || !lines[li - 1].trim()) : null;
     if (h) {
       sawHeading = true;
-      cur = { name: h.name, lines: [], times: h.times || 1 };
+      cur = { name: h.name, lines: [], times: h.times || 1, num: h.num || "" };
       sections.push(cur);
       if (block.length) { blocks.push(block); block = []; }
-      continue;
+      return;
     }
     if (!t) {
       if (block.length) { blocks.push(block); block = []; }
-      continue;
+      return;
     }
     if (!cur) { cur = { name: null, lines: [], times: 1 }; sections.push(cur); }
     cur.lines.push(t);
     block.push(t);
-  }
+  });
   if (block.length) blocks.push(block);
 
   // Lyrics before the first heading are the first verse.
@@ -2123,10 +2489,29 @@ function parseSongText(raw, linesPerSlide) {
     }
   });
 
+  // "Припев: Слава Тебе, Иисус..." later in the song is a reminder to sing
+  // the whole chorus again, not a one-line chorus: when a part's text is the
+  // start of a longer part of the same name (cut short with "…", or just its
+  // first line), it gets that part's full text.
+  const normLine = (l) => String(l).toLowerCase().replace(/(?:\.{2,}|…)\s*$/, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  sections.forEach((sec, i) => {
+    if (!sec.lines.length) return;
+    for (let j = i - 1; j >= 0; j--) {
+      const prev = sections[j];
+      if (keyName(prev.name) !== keyName(sec.name)) continue;
+      if (prev.lines.length <= sec.lines.length) break;
+      const a = sec.lines.map(normLine), b = prev.lines.map(normLine);
+      const cut = /(?:\.{2,}|…)\s*$/.test(sec.lines[sec.lines.length - 1]);
+      const isStart = a.every((x, k) => x && (b[k] === x || (k === a.length - 1 && b[k].startsWith(x))));
+      if (isStart && (cut || a.length === 1)) sec.lines = prev.lines.slice();
+      break;
+    }
+  });
+
   const chosen = sawHeading ? sections : inferSections(blocks).map(s => ({ ...s, times: 1 }));
   if (!chosen.length) return [];
 
-  return chosen.map(sec => {
+  return mergeAdjacentSections(chosen.map(sec => {
     // Wrap over-long lines first, then group into slides.
     const wrapped = [];
     for (const l of sec.lines) wrapped.push(...wrapLine(l));
@@ -2144,8 +2529,24 @@ function parseSongText(raw, linesPerSlide) {
       slides = [];
       for (let k = 0; k < sec.times; k++) slides.push(...once);
     }
-    return { name: sec.name, slides };
-  });
+    return { name: sec.name, slides, num: sec.num || "" };
+  })).map(({ num, ...sec }) => sec);
+}
+
+// Two parts in a row with the same name are one part split in two (a chorus
+// with an empty line in it, a ProPresenter group used twice in a row): shown
+// as one, the slides and their order unchanged.
+function mergeAdjacentSections(sections) {
+  const out = [];
+  for (const sec of sections) {
+    const last = out[out.length - 1];
+    const real = (s) => (s.slides || []).filter(x => String(x).trim());
+    // "Chorus 1" / "Chorus 2" are labelled apart on purpose: kept apart.
+    if (last && !last.num && !sec.num && String(last.name || "").toLowerCase() === String(sec.name || "").toLowerCase() && real(last).length && real(sec).length) {
+      last.slides = real(last).concat(real(sec));
+    } else out.push({ ...sec, slides: (sec.slides || []).slice() });
+  }
+  return out;
 }
 
 // Clean up lyrics already stored in a song: drop section labels and repeat
@@ -2211,10 +2612,14 @@ document.getElementById("btnDeleteSong").addEventListener("click", async () => {
   if (!(await appConfirm(tf("Видалити «{name}»?", { name: currentSong.title })))) return;
   clearTimeout(songAutosaveTimer); songAutosaveTimer = null;
   await songSaveChain;
-  await window.songsApi.delete(currentSong.id);
+  pickedSongIds.delete(currentSong.id);
+  const deletedId = currentSong.id;
+  await window.songsApi.delete(deletedId);
+  forgetSongFromPlayback(deletedId);
   setSongSaveStatus("");
   currentSong = null;
   document.getElementById("songTitleInput").value = "";
+  refreshSongCollectionOptions("");
   sectionsContainer.innerHTML = "";
   await refreshSongsList();
 });
@@ -2318,6 +2723,8 @@ async function deletePresentation(id, title) {
     document.getElementById("presTitle").textContent = window.i18n.t("Оберіть презентацію зліва");
     document.getElementById("presSlideGrid").innerHTML = "";
   }
+  if (playbackQueue && playbackQueue.type === "pres" && playbackQueue.presId === id) { playbackQueue = null; playbackIndex = -1; }
+  if (onScreen && onScreen.q && onScreen.q.type === "pres" && onScreen.q.presId === id) onScreen = null;
   refreshPresList();
 }
 
@@ -2336,7 +2743,7 @@ async function loadPresentation(id) {
   }
 
   grid.innerHTML = (p.slides || []).map((s, i) => {
-    const url = s.imagePath ? toFileUrl(s.imagePath) : null;
+    const url = s.imagePath ? toThumbUrl(s.imagePath) : null;
     const bg = url ? `style="background-image:url('${url}');background-size:contain;background-position:center;background-repeat:no-repeat;background-color:#000"` : "";
     return `<div class="slideCard" data-idx="${i}">
       <div class="slideCardThumb" ${bg}>${!url && s.text ? `<span class="slideCardText">${esc(s.text)}</span>` : ""}</div>
@@ -2346,14 +2753,17 @@ async function loadPresentation(id) {
   grid.querySelectorAll(".slideCard").forEach(el => el.addEventListener("click", () => {
     const idx = Number(el.dataset.idx);
     const slide = currentPresentation.slides[idx];
-    grid.querySelectorAll(".slideCard").forEach(c => c.classList.toggle("live", c === el));
     // Take over the clicker queue: arrows/remote now step through THESE slides.
     const plItem = currentPlaylist && livePlIdx >= 0 ? currentPlaylist.items[livePlIdx] : null;
-    playbackQueue = { type: "pres", slides: currentPresentation.slides, fromPlaylist: !!(plItem && plItem.type === "presentation" && plItem.presId === currentPresentation.id) };
+    playbackQueue = presQueue(!!(plItem && plItem.type === "presentation" && plItem.presId === currentPresentation.id));
     playbackIndex = idx;
     showOnOutput({ text: slide.text || "", image: slide.imagePath ? toFileUrl(slide.imagePath) : null });
   }));
+  updateLiveMarks();
   markActivePresentation();
+}
+function presQueue(fromPlaylist) {
+  return { type: "pres", slides: currentPresentation.slides, fromPlaylist, presId: currentPresentation.id, title: currentPresentation.title };
 }
 
 // Errors crossing IPC arrive as "Error invoking remote method '…': Error: X".
@@ -2483,7 +2893,7 @@ async function refreshAnnGallery() {
 
   // Sidebar: list of named sets, click loads that set into the grid
   annListItems.innerHTML = sets.map(s => `
-    <div class="libItem" data-id="${esc(s.id)}">
+    <div class="libItem${s.id === annCurrentSetId ? " active" : ""}" data-id="${esc(s.id)}">
       <svg viewBox="0 0 24 24" class="ic ic-sm"><rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M4.5 16.5 9 12.5l3.5 3 3-2.5 4 4"/></svg>
       <span class="libItemTitle">${esc(s.title)}</span>
       <span class="libItemBadge">${s.imageCount}</span>
@@ -2496,43 +2906,60 @@ async function refreshAnnGallery() {
     const name = await appPrompt(window.i18n.t("Назва набору:"), btn.dataset.title);
     if (name === null || !name.trim()) return;
     await window.announcementsApi.rename(btn.dataset.ren, name.trim());
+    if (btn.dataset.ren === annCurrentSetId) await openAnnSet(annCurrentSetId);
     refreshAnnGallery();
   }));
 
   annListItems.querySelectorAll(".libItem").forEach(el => {
-    el.addEventListener("click", async e => {
+    el.addEventListener("click", e => {
       if (e.target.closest(".libItemMove")) return;
-      const set = await window.announcementsApi.get(el.dataset.id);
-      if (!set) return;
-      annCurrentSetId = el.dataset.id;
-      annImages = set.images.map(img => ({ file: img.file, path: img.path, label: set.title }));
-      annListItems.querySelectorAll(".libItem").forEach(i => i.classList.remove("active"));
-      el.classList.add("active");
-      document.getElementById("annTitle").textContent = set.title;
-      renderAnnGrid();
+      openAnnSet(el.dataset.id);
     });
   });
   annListItems.querySelectorAll("[data-id].libItemMove").forEach(btn => btn.addEventListener("click", async e => {
     e.stopPropagation();
     if (!(await appConfirm(window.i18n.t("Видалити цей набір?")))) return;
     await window.announcementsApi.delete(btn.dataset.id);
-    if (annCurrentSetId === btn.dataset.id) annCurrentSetId = null;
-    annImages = [];
-    renderAnnGrid();
+    if (playbackQueue && playbackQueue.type === "ann" && playbackQueue.setId === btn.dataset.id) { playbackQueue = null; playbackIndex = -1; }
+    if (onScreen && onScreen.q && onScreen.q.type === "ann" && onScreen.q.setId === btn.dataset.id) onScreen = null;
+    // Deleting another set leaves the open one alone.
+    if (annCurrentSetId === btn.dataset.id) closeAnnSet();
     refreshAnnGallery();
   }));
 
   // Auto-load the first set on first visit if grid is empty
-  if (annImages.length === 0 && sets.length > 0) {
-    const first = await window.announcementsApi.get(sets[0].id);
-    if (first) {
-      annCurrentSetId = sets[0].id;
-      annImages = first.images.map(img => ({ file: img.file, path: img.path, label: first.title }));
-      document.getElementById("annTitle").textContent = first.title;
-      annListItems.querySelector(".libItem")?.classList.add("active");
-      renderAnnGrid();
-    }
-  }
+  if (annImages.length === 0 && sets.length > 0) await openAnnSet(sets[0].id);
+}
+
+// Shows a set in the grid. Every way in goes through here — a click, an
+// import, a drop, a removed picture — so the pictures, the title and the
+// highlight in the list always belong to the same set.
+async function openAnnSet(id) {
+  const set = await window.announcementsApi.get(id);
+  if (!set) return;
+  if (annCurrentSetId !== id) annSelectedIdx = -1;     // that was a picture of the other set
+  annCurrentSetId = id;
+  annImages = (set.images || []).map(img => ({ file: img.file, path: img.path, label: set.title }));
+  document.getElementById("annTitle").textContent = set.title;
+  annListItems.querySelectorAll(".libItem").forEach(i => i.classList.toggle("active", i.dataset.id === id));
+  renderAnnGrid();
+}
+function closeAnnSet() {
+  annCurrentSetId = null;
+  annImages = [];
+  annSelectedIdx = -1;
+  paintPlaceholderTitles();
+  renderAnnGrid();
+}
+// The set being shown from changed: the queue takes the new pictures and
+// stays on the one it was on.
+function syncAnnQueue() {
+  const q = playbackQueue && playbackQueue.type === "ann" ? playbackQueue : onScreen && onScreen.q.type === "ann" ? onScreen.q : null;
+  if (!q || q.setId !== annCurrentSetId || q.items === annImages) return;
+  const at = (i) => q.items[i] ? annImages.findIndex(x => x.file === q.items[i].file) : -1;
+  if (onScreen && onScreen.q === q) onScreen.i = at(onScreen.i);
+  if (playbackQueue === q) { const n = at(playbackIndex); playbackIndex = n >= 0 ? n : playbackIndex - 1; }
+  q.items = annImages;
 }
 
 function isVideoFile(name) { return /\.(mp4|webm|mov|m4v)$/i.test(String(name || "")); }
@@ -2546,13 +2973,16 @@ function wireAnnDropZone() {
   annDropWired = true;
   window.__wireDropZone(grid, async (paths) => {
     // Append to the open set when there is one, otherwise start a new set.
-    const a = await window.announcementsApi.importPaths(paths, annCurrentSetId || null, defaultMediaSetTitle());
-    if (a) { annCurrentSetId = a.id; await refreshAnnGallery(); }
+    try {
+      const a = await window.announcementsApi.importPaths(paths, annCurrentSetId || null, defaultMediaSetTitle());
+      if (a) { await openAnnSet(a.id); await refreshAnnGallery(); }
+    } catch (e) { appAlert(window.i18n.t("Не вдалося імпортувати картинки:") + "\n" + describeError(e)); }
   });
 }
 
 function renderAnnGrid() {
   wireAnnDropZone();
+  syncAnnQueue();
   const grid = document.getElementById("annSlideGrid");
   if (annImages.length === 0) {
     grid.innerHTML = `<p class="emptyNote">${esc(window.i18n.t("Оберіть набір зліва або натисніть «Додати картинки»."))}</p>`;
@@ -2563,11 +2993,21 @@ function renderAnnGrid() {
       <button class="annImgDel tileBtn del" data-file="${esc(img.file)}" title="${esc(window.i18n.t("Видалити цю картинку"))}"><svg viewBox="0 0 24 24" class="ic"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg></button>
       <button class="annImgAdd tileBtn add" data-idx="${i}" title="${esc(window.i18n.t("Додати у плейлист служіння"))}"><svg viewBox="0 0 24 24" class="ic"><path d="M12 5.5v13M5.5 12h13"/></svg></button>
       ${isVideoFile(img.file)
-        ? `<div class="slideCardThumb mediaThumb">
+        ? `<div class="slideCardThumb mediaThumb videoThumb">
              <video src="${esc(toFileUrl(img.path))}" muted playsinline preload="metadata"></video>
              <span class="tag bl">${esc(window.i18n.t("ВІДЕО"))}</span>
+             <div class="vidCtl">
+               <button class="vidBtn vidPlay" type="button" title="${esc(window.i18n.t("Відтворити"))}" aria-label="${esc(window.i18n.t("Відтворити"))}">
+                 <svg class="ic icPlay" viewBox="0 0 24 24"><path d="M8 5.5v13l10-6.5z" fill="currentColor"/></svg>
+                 <svg class="ic icPause" viewBox="0 0 24 24"><path d="M8 5.5v13M16 5.5v13"/></svg>
+               </button>
+               <button class="vidBtn vidLoop" type="button" title="${esc(window.i18n.t("Повторювати"))}" aria-label="${esc(window.i18n.t("Повторювати"))}" aria-pressed="false">
+                 <svg class="ic" viewBox="0 0 24 24"><path d="M17 4.5 19.5 7 17 9.5"/><path d="M19.5 7H7.5A3 3 0 0 0 4.5 10v1"/><path d="M7 19.5 4.5 17 7 14.5"/><path d="M4.5 17h12a3 3 0 0 0 3-3v-1"/></svg>
+               </button>
+             </div>
+             <input class="vidSeek" type="range" min="0" max="0" step="0.01" value="0" title="${esc(window.i18n.t("Перемотка"))}" aria-label="${esc(window.i18n.t("Перемотка"))}" />
            </div>`
-        : `<div class="slideCardThumb mediaThumb" style="background-image:url('${toFileUrl(img.path)}')"></div>`}
+        : `<div class="slideCardThumb mediaThumb" style="background-image:url('${toThumbUrl(img.path)}')"></div>`}
       <div class="slideCardFooter"><span class="num">${i+1}</span><span class="lbl">${esc(img.label || window.i18n.t("Об'ява"))}</span></div>
     </div>`).join("");
   // Announcement slides belong in the running order just like songs and
@@ -2589,16 +3029,104 @@ function renderAnnGrid() {
     savePlaylistNow();
   }));
 
+  // Video tiles preview on hover: play muted, pause/resume with the button,
+  // loop with the toggle. Leaving the tile stops and rewinds the preview.
+  grid.querySelectorAll(".mediaThumb video").forEach((v) => {
+    const card = v.closest(".slideCard");
+    const playBtn = card && card.querySelector(".vidPlay");
+    const loopBtn = card && card.querySelector(".vidLoop");
+    const seek = card && card.querySelector(".vidSeek");
+    if (!card || !playBtn || !loopBtn) return;
+    let scrubbing = false;
+    const paintPlay = () => {
+      const playing = !v.paused && !v.ended;
+      card.classList.toggle("vidPlaying", playing);
+      const label = window.i18n.t(playing ? "Пауза" : "Відтворити");
+      playBtn.title = label;
+      playBtn.setAttribute("aria-label", label);
+    };
+    const paintLoop = () => {
+      loopBtn.classList.toggle("on", !!v.loop);
+      loopBtn.setAttribute("aria-pressed", v.loop ? "true" : "false");
+    };
+    const paintSeek = () => {
+      if (!seek) return;
+      const d = Number.isFinite(v.duration) ? v.duration : 0;
+      if (d > 0) {
+        if (seek.max !== String(d)) seek.max = String(d);
+        if (!scrubbing) seek.value = String(Math.min(d, Math.max(0, v.currentTime || 0)));
+      } else {
+        seek.max = "0";
+        seek.value = "0";
+      }
+    };
+    const seekTo = () => {
+      if (!seek) return;
+      const d = Number.isFinite(v.duration) ? v.duration : 0;
+      if (d <= 0) return;
+      const t = Math.max(0, Math.min(d, Number(seek.value) || 0));
+      try { v.currentTime = t; } catch (e) {}
+    };
+    if (seek) {
+      seek.addEventListener("pointerdown", (e) => { e.stopPropagation(); scrubbing = true; });
+      seek.addEventListener("mousedown", (e) => e.stopPropagation());
+      seek.addEventListener("touchstart", (e) => { e.stopPropagation(); scrubbing = true; }, { passive: true });
+      seek.addEventListener("input", (e) => { e.stopPropagation(); seekTo(); });
+      seek.addEventListener("change", (e) => { e.stopPropagation(); scrubbing = false; seekTo(); });
+      seek.addEventListener("pointerup", () => { scrubbing = false; });
+      seek.addEventListener("pointercancel", () => { scrubbing = false; });
+      seek.addEventListener("touchend", () => { scrubbing = false; });
+      seek.addEventListener("click", (e) => e.stopPropagation());
+      seek.addEventListener("dblclick", (e) => e.stopPropagation());
+    }
+    v.addEventListener("play", paintPlay);
+    v.addEventListener("pause", paintPlay);
+    v.addEventListener("ended", paintPlay);
+    v.addEventListener("loadedmetadata", paintSeek);
+    v.addEventListener("durationchange", paintSeek);
+    v.addEventListener("timeupdate", paintSeek);
+    v.addEventListener("seeked", paintSeek);
+    card.addEventListener("mouseenter", () => {
+      if (card.dataset.userPaused === "1") return;
+      const p = v.play();
+      if (p && p.catch) p.catch(() => {});
+    });
+    card.addEventListener("mouseleave", () => {
+      card.dataset.userPaused = "";
+      scrubbing = false;
+      try { v.pause(); v.currentTime = 0; } catch (e) {}
+      paintPlay();
+      paintSeek();
+    });
+    playBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (v.paused || v.ended) {
+        card.dataset.userPaused = "";
+        const p = v.play();
+        if (p && p.catch) p.catch(() => {});
+      } else {
+        card.dataset.userPaused = "1";
+        v.pause();
+      }
+    });
+    loopBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      v.loop = !v.loop;
+      paintLoop();
+    });
+    paintPlay();
+    paintLoop();
+    paintSeek();
+  });
+
   grid.querySelectorAll(".slideCard").forEach(el => {
     el.addEventListener("click", (e) => {
-      if (e.target.closest(".annImgDel") || e.target.closest(".annImgAdd")) return;
+      if (e.target.closest(".annImgDel") || e.target.closest(".annImgAdd") || e.target.closest(".vidCtl") || e.target.closest(".vidSeek")) return;
       const idx = Number(el.dataset.idx);
       annSelectedIdx = idx;
-      grid.querySelectorAll(".slideCard").forEach(c => c.classList.toggle("live", c === el));
       const img = annImages[idx];
-      el.parentElement.querySelectorAll(".slideCard").forEach(c => c.classList.toggle("live", c === el));
       // Take over the clicker queue: arrows/remote step through the gallery.
-      playbackQueue = { type: "ann" };
+      playbackQueue = { type: "ann", items: annImages, setId: annCurrentSetId, title: img.label || "" };
       playbackIndex = idx;
       showOnOutput(isVideoFile(img.file)
         ? { text: "", video: toFileUrl(img.path) }
@@ -2610,19 +3138,11 @@ function renderAnnGrid() {
     if (!annCurrentSetId) return;
     if (!(await appConfirm(window.i18n.t("Видалити цю картинку?")))) return;
     const res = await window.announcementsApi.removeImage(annCurrentSetId, btn.dataset.file);
-    if (res && res.deleted) {
-      // The set became empty and was removed.
-      annCurrentSetId = null;
-      annImages = [];
-    } else if (res) {
-      annImages = (res.images || []).map(f => ({ file: f, path: null, label: res.title }));
-      // re-fetch to get resolved paths
-      const full = await window.announcementsApi.get(annCurrentSetId);
-      if (full) annImages = full.images.map(im => ({ file: im.file, path: im.path, label: full.title }));
-    }
-    renderAnnGrid();
+    if (res && res.deleted) closeAnnSet();      // the set became empty and was removed
+    else if (res) await openAnnSet(annCurrentSetId);
     refreshAnnGallery();
   }));
+  updateLiveMarks();
 }
 
 let annCurrentSetId = null; // id of the set currently open in the grid
@@ -2631,13 +3151,7 @@ document.getElementById("btnImportImages").addEventListener("click", async () =>
   try {
     const a = await window.announcementsApi.importImages(null, defaultMediaSetTitle()); // no id = new set
     if (!a) return;
-    annCurrentSetId = a.id;
-    const full = await window.announcementsApi.get(a.id);
-    if (full) {
-      annImages = full.images.map(img => ({ file: img.file, path: img.path, label: full.title }));
-      document.getElementById("annTitle").textContent = full.title;
-      renderAnnGrid();
-    }
+    await openAnnSet(a.id);
     refreshAnnGallery();
   } catch (e) {
     appAlert(window.i18n.t("Не вдалося імпортувати картинки:")+"\n" + describeError(e));
@@ -2652,12 +3166,7 @@ document.getElementById("btnAddToSet").addEventListener("click", async () => {
   try {
     const a = await window.announcementsApi.importImages(annCurrentSetId, defaultMediaSetTitle()); // append
     if (!a) return;
-    const full = await window.announcementsApi.get(a.id);
-    if (full) {
-      annImages = full.images.map(img => ({ file: img.file, path: img.path, label: full.title }));
-      document.getElementById("annTitle").textContent = full.title;
-      renderAnnGrid();
-    }
+    await openAnnSet(a.id);
     refreshAnnGallery();
   } catch (e) {
     appAlert(window.i18n.t("Не вдалося додати картинки:")+"\n" + describeError(e));
@@ -2740,6 +3249,12 @@ async function refreshThemes(selectBibleId, selectSongId) {
       }));
     }
   }
+
+  // A theme chosen by the program itself (just created, imported, or removed)
+  // is remembered like one picked in the list; it used to be forgotten at the
+  // next start.
+  if (selectBibleId !== undefined) localStorage.setItem("bibleThemeId", bibleThemeSelect.value);
+  if (selectSongId !== undefined) localStorage.setItem("songThemeId", songThemeSelect.value);
 
   await applyBibleTheme();
   await applySongTheme();
@@ -3039,6 +3554,8 @@ const teEls = {};
 
 let teBg = { file: null, type: null, path: null }; // theme background media being edited
 let editingThemeId = null;                        // null = creating a new theme
+let editingValign = "center";                     // no control for it: an imported theme keeps its own
+let editingExtra = {};                            // italic/outline fields with no control: kept as imported
 
 function readThemeEditor() {
   return {
@@ -3055,7 +3572,7 @@ function readThemeEditor() {
     color: teEls.te_color.value,
     background: teEls.te_bg.value,
     align: teEls.te_align.value,
-    valign: "center",
+    valign: editingValign,
     uppercase: teEls.te_upper.checked,
     bold: teEls.te_bold.checked,
     shadow: teEls.te_shadow.checked,
@@ -3063,6 +3580,10 @@ function readThemeEditor() {
     letterSpacing: Number(teEls.te_spacing.value) / 100,  // slider -5..30 -> -0.05..0.3em
     lineHeight: Number(teEls.te_line.value) / 100,         // slider 80..250 -> 0.8..2.5
     lineGap: Number(teEls.te_linegap.value) / 100,         // slider 0..150 -> 0..1.5em between sentences/lines
+    italic: !!editingExtra.italic,
+    outline: !!editingExtra.outline,
+    outlineColor: editingExtra.outlineColor || "#000000",
+    outlineWidth: Number(editingExtra.outlineWidth) || 0,
   };
 }
 
@@ -3157,7 +3678,7 @@ function updateThemeEditorPreview() {
         ${i.type === "video"
           ? `<video src="${esc(toFileUrl(i.path))}" muted playsinline preload="metadata"></video>
              <span class="tag tl">${esc(window.i18n.t("ВІДЕО"))}</span>`
-          : `<div class="bgFill" style="background-image:url('${toFileUrl(i.path)}')"></div>`}
+          : `<div class="bgFill" style="background-image:url('${toThumbUrl(i.path)}')"></div>`}
         ${i.source === "media"
           ? `<span class="tag accent" style="right:34px;top:7px" title="${esc(window.i18n.t("З вкладки Медіа"))}">${esc(window.i18n.t("Медіа"))}</span>`
           : ""}
@@ -3225,6 +3746,8 @@ document.getElementById("te_bgClear").addEventListener("click", () => {
 document.getElementById("btnNewTheme").addEventListener("click", async () => {
   await loadSystemFonts();
   editingThemeId = null;
+  editingValign = "center";
+  editingExtra = {};
   document.getElementById("themeDlgTitle").textContent = window.i18n.t("Нова тема");
   teEls.te_name.value = "";
   teEls.te_size.value = 80;
@@ -3265,6 +3788,13 @@ async function openThemeForEdit(id) {
   if (!t) return;
   await loadSystemFonts();
   editingThemeId = id;
+  editingValign = t.valign || "center";
+  editingExtra = {
+    italic: !!t.italic,
+    outline: !!t.outline,
+    outlineColor: t.outlineColor || "#000000",
+    outlineWidth: Number(t.outlineWidth) || 0,
+  };
   document.getElementById("themeDlgTitle").textContent = window.i18n.t("Редагування теми");
   teEls.te_name.value = t.name || "";
   teEls.te_target.value = t.target || "both";
@@ -3300,7 +3830,9 @@ document.getElementById("btnSaveTheme").addEventListener("click", async () => {
   const t = readThemeEditor();
   if (!t.name) { teEls.te_name.style.borderColor = "var(--red)"; teEls.te_name.focus(); return; }
   teEls.te_name.style.borderColor = "";
-  const saved = await window.themesApi.save(t);
+  let saved;
+  try { saved = await window.themesApi.save(t); }
+  catch (e) { appAlert(window.i18n.t("Не вдалося зберегти") + "\n" + describeError(e)); return; }
   closeThemeEditor();
   // Auto-assign the new theme to the chosen target(s)
   const b = (t.target === "both" || t.target === "bible") ? saved.id : bibleThemeSelect.value;
@@ -3433,8 +3965,9 @@ async function playPlaylistItem(idx) {
   try { await playPlaylistItemInner(idx); } finally { remoteSync(); }
 }
 async function playPlaylistItemInner(idx) {
-  const item = currentPlaylist.items[idx];
+  const item = currentPlaylist && currentPlaylist.items[idx];
   if (!item) return;
+  const cameFrom = livePlIdx;
   livePlIdx = idx;
   renderPlaylistStrip();
   if (item.type === "bible") {
@@ -3450,62 +3983,70 @@ async function playPlaylistItemInner(idx) {
       currentTranslationId = prevTranslation;
       translationSelect.value = prevTranslation || "";
       if (prevTranslation) { try { await loadBooks(); } catch (e2) {} }
+      skipPlaylistItem();
       appAlert(window.i18n.t("Переклад для цього пункту не встановлено. Завантажте його через «Завантажити переклад»."));
       return;
     }
     const book = books.find(b => b.osis === item.osis);
-    if (book) {
-      selectBook(book, false);
-      currentChapter = item.chapter;
-      await renderChapters();
-      currentVerse = item.verse;
-      await renderVerses(); // refreshes verse grid + highlights current verse
-      // Armed, like every other playlist entry: the verse is in the preview and
-      // the first Next puts it on screen. Reading on continues from there.
-      playbackQueue = { type: "bible", count: currentVerseCount, armed: true, fromPlaylist: true };
-      playbackIndex = currentVerse - 1;
-    }
+    const q = book && await bibleQueue(item.translationId, item.osis, item.chapter, item.verses);
+    if (!q || item.verse > q.count) { skipPlaylistItem(); return; }   // this translation has no such verse
+    currentBook = book; currentChapter = item.chapter; currentVerse = item.verse;
+    selectedVerses = new Set(q.verses || []);
+    verseSelectAnchor = currentVerse;
+    keepVerseSelection = true;
+    searchMode = false;
+    renderBookList(bookSearch.value);
+    renderChapters();
+    // Armed, like every other playlist entry: the verse is in the preview and
+    // the first Next puts it on screen. Reading on continues from there.
+    q.armed = true; q.fromPlaylist = true;
+    playbackQueue = q;
+    playbackIndex = item.verse - 1;
   } else if (item.type === "song") {
     switchTab("songsView");
     const opened = await loadSong(item.songId); // opens the song in the editor
-    if (opened === "cancel") return;           // operator kept editing the open song
+    if (opened === "cancel") {                 // operator kept editing the open song
+      if (livePlIdx === idx) { livePlIdx = cameFrom; renderPlaylistStrip(); }
+      return;
+    }
     if (!currentSong || currentSong.id !== item.songId) {
       // The song was deleted from the library — do NOT arm the queue with
       // whatever song happens to be open in the editor.
-      playbackQueue = null; playbackIndex = -1;
+      skipPlaylistItem();
       appAlert(window.i18n.t("Цю пісню видалено з бібліотеки."));
       return;
     }
     // Arm the clicker queue but do NOT show anything yet — the operator
     // presses Next (or clicks a slide) when ready.
-    const flat = [];
-    (currentSong.sections || []).forEach((sec, si) => sec.slides.forEach((text, li) => flat.push({ text, sectionName: sec.name, sectionIdx: si, lineIdx: li, key: `${si}:${li}` })));
-    if (flat.length) {
-      playbackQueue = { type: "song", slides: flat, fromPlaylist: true };
-      playbackIndex = -1; // first "next" lands on slide 0
-      liveSongKey = null;
-      sectionsContainer.querySelectorAll(".slideCard").forEach(c => c.classList.remove("live"));
-    }
+    playbackQueue = songQueue(flattenSong(), true);
+    playbackIndex = -1; // first "next" lands on slide 0
   } else if (item.type === "presentation") {
     switchTab("presView");
     await loadPresentation(item.presId);
     if (!currentPresentation || currentPresentation.id !== item.presId) {
       // The presentation was deleted from the library — same guard as for a
       // deleted song, so the remote doesn't end up driving stale content.
-      playbackQueue = null; playbackIndex = -1;
+      skipPlaylistItem();
       appAlert(window.i18n.t("Цю презентацію видалено з бібліотеки."));
       return;
     }
     if (currentPresentation.slides && currentPresentation.slides.length) {
-      playbackQueue = { type: "pres", slides: currentPresentation.slides, fromPlaylist: true };
+      playbackQueue = presQueue(true);
       playbackIndex = -1; // first "next" lands on slide 0, same convention as songs
-      document.getElementById("presSlideGrid").querySelectorAll(".slideCard").forEach(c => c.classList.remove("live"));
-    }
+    } else skipPlaylistItem();
   } else if (item.type === "announcement") {
     // Armed like the rest; the first Next shows it, the second moves on.
     playbackQueue = { type: "plMedia", item, fromPlaylist: true };
     playbackIndex = -1;
   }
+}
+
+// An entry that can't be shown (deleted, or its translation is not installed):
+// nothing is armed, and the next Next goes on to the entry after it. The remote
+// used to stop working there until someone clicked in the program.
+function skipPlaylistItem() {
+  playbackQueue = { type: "gap", fromPlaylist: true };
+  playbackIndex = -1;
 }
 
 // Media sets hold videos as well as pictures; a video must play, not be
@@ -3534,26 +4075,30 @@ function ensurePlaylist() {
 }
 
 async function addCurrentVerseToPlaylist() {
-  ensurePlaylist();
-  const v = await window.bibleApi.getVerse(currentTranslationId, currentBook?.osis, currentChapter, currentVerse, window.i18n.getLang());
-  if (!v) return;
   if (!currentBook) return;
-  currentPlaylist.items.push({ type: "bible", translationId: currentTranslationId, translationName: v.translationName, osis: currentBook.osis, bookName: v.bookName, chapter: currentChapter, verse: currentVerse });
+  const sel = sortedSelectedVerses();
+  const verseNo = sel.length ? sel[0] : currentVerse;
+  const v = await window.bibleApi.getVerse(currentTranslationId, currentBook.osis, currentChapter, verseNo, window.i18n.getLang());
+  if (!v) return;
+  ensurePlaylist();
+  const item = { type: "bible", translationId: currentTranslationId, translationName: v.translationName, osis: currentBook.osis, bookName: v.bookName, chapter: currentChapter, verse: verseNo };
+  if (sel.length > 1) item.verses = sel;
+  currentPlaylist.items.push(item);
   renderPlaylistStrip();
   savePlaylistNow();
 }
 
 async function addCurrentSongToPlaylist() {
-  ensurePlaylist();
   if (!currentSong?.id) { appAlert(window.i18n.t("Спочатку відкрийте або збережіть пісню")); return; }
+  ensurePlaylist();
   currentPlaylist.items.push({ type: "song", songId: currentSong.id, title: currentSong.title });
   renderPlaylistStrip();
   savePlaylistNow();
 }
 
 async function addCurrentPresentationToPlaylist() {
-  ensurePlaylist();
   if (!currentPresentation?.id) { appAlert(window.i18n.t("Спочатку відкрийте презентацію")); return; }
+  ensurePlaylist();
   currentPlaylist.items.push({ type: "presentation", presId: currentPresentation.id, title: currentPresentation.title });
   renderPlaylistStrip();
   savePlaylistNow();
@@ -3833,7 +4378,7 @@ setInterval(refreshStreamDot, 4000);
         ${i.type === "video"
           ? `<video src="${esc(toFileUrl(i.path))}" muted playsinline preload="metadata" style="width:100%;height:100%;object-fit:cover"></video>
              <span class="bgStripTag"><svg viewBox="0 0 24 24" class="ic" style="width:10px;height:10px"><path d="M7 5.5 18.5 12 7 18.5z" fill="currentColor"/></svg></span>`
-          : `<div style="width:100%;height:100%;background:url('${toFileUrl(i.path)}') center/cover no-repeat"></div>`}
+          : `<div style="width:100%;height:100%;background:url('${toThumbUrl(i.path)}') center/cover no-repeat"></div>`}
         <button class="bgStripDel" data-del="${esc(i.file)}" title="${esc(window.i18n.t("Видалити фон"))}"><svg viewBox="0 0 24 24" class="ic"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg></button>
         <div class="bgStripLabel">${esc(i.file)}</div>
       </div>`).join("") + addCard;
@@ -3900,8 +4445,9 @@ setInterval(refreshStreamDot, 4000);
 
 document.getElementById("btnNewPlaylist").addEventListener("click", async () => {
   const name = await appPrompt(window.i18n.t("Назва плейлиста:"), `${window.i18n.t("Служіння")} ${new Date().toLocaleDateString()}`);
-  if (!name) return;
-  currentPlaylist = { id: null, name, items: [] };
+  const nm = (name || "").trim();
+  if (!nm) return;
+  currentPlaylist = { id: null, name: nm, items: [] };
   livePlIdx = -1;
   renderPlaylistStrip();
   savePlaylistNow();
@@ -3915,12 +4461,14 @@ document.getElementById("btnNewPlaylist").addEventListener("click", async () => 
 // and that one must not inherit this id (its next save would overwrite this).
 let playlistSaveChain = Promise.resolve();
 function savePlaylistNow() {
-  const run = playlistSaveChain.then(doSavePlaylist);
+  // The playlist as of now: by the time an earlier write is done, the operator
+  // may have opened another one, and this change would never be saved.
+  const pl = currentPlaylist;
+  const run = playlistSaveChain.then(() => doSavePlaylist(pl));
   playlistSaveChain = run.catch(() => {});
   return run;
 }
-async function doSavePlaylist() {
-  const pl = currentPlaylist;
+async function doSavePlaylist(pl) {
   if (!pl || !pl.name) return;
   try {
     const saved = await window.playlistsApi.save({ id: pl.id, name: pl.name, items: pl.items });
@@ -3954,12 +4502,16 @@ document.getElementById("btnDeletePlaylist").addEventListener("click", async () 
   renderPlaylistStrip();
 });
 
-playlistSelect.addEventListener("change", () => { if (playlistSelect.value) loadPlaylist(playlistSelect.value); });
+playlistSelect.addEventListener("change", () => {
+  if (playlistSelect.value) loadPlaylist(playlistSelect.value);
+  else if (currentPlaylist && currentPlaylist.id) playlistSelect.value = currentPlaylist.id;   // still open: say so
+});
 
 // A list that keeps the keyboard after a choice swallows the clicker: Page
 // Down from the presenter remote then jumps to the last translation or theme
 // in that list instead of moving to the next slide.
-[translationSelect, bibleThemeSelect, songThemeSelect, playlistSelect].forEach(sel =>
+[translationSelect, bibleThemeSelect, songThemeSelect, playlistSelect, songCollectionSelect,
+ document.getElementById("songLinesPerSlide"), document.getElementById("slideSizeSlider")].forEach(sel =>
   sel.addEventListener("change", () => sel.blur()));
 
 (async () => {
@@ -4052,6 +4604,7 @@ playlistSelect.addEventListener("change", () => { if (playlistSelect.value) load
       lineHeight: Number(S("wcLine").value) / 100,
       color: S("wcColor").value,
       bold: S("wcBold").checked,
+      italic: !!styles[target].italic,
       uppercase: S("wcUpper").checked,
       shadow: S("wcShadow").checked,
       autoFit: S("wcAutoFit").checked,
@@ -4483,7 +5036,8 @@ playlistSelect.addEventListener("change", () => { if (playlistSelect.value) load
       const port = Number(portEl.value) || 7777;
       const r = await window.webcastApi.start(port);
       if (!r.ok) { appAlert(window.i18n.t("Не вдалося запустити трансляцію:")+"\n" + r.error); return; }
-      localStorage.setItem("webcastPort", String(port));
+      portEl.value = r.port || port;
+      localStorage.setItem("webcastPort", String(r.port || port));
       localStorage.setItem("webcastOn", "1");
       pushedStyles = null;
       await pushStyle(); // apply the saved stream look to the fresh server
@@ -4500,9 +5054,12 @@ playlistSelect.addEventListener("change", () => { if (playlistSelect.value) load
       // The saved look goes to the core first, so vMix or OBS connecting the
       // moment the server is up gets it, never the default one.
       await styleLoaded;
-      await window.webcastApi.start(Number(portEl.value) || 7777);
+      const r = await window.webcastApi.start(Number(portEl.value) || 7777);
+      // Better said at the start than noticed on the broadcast.
+      if (!r.ok) appAlert(window.i18n.t("Не вдалося запустити трансляцію:") + "\n" + r.error);
     }
     refresh();
+    refreshStreamDot();
   })();
 }
 
@@ -4510,6 +5067,38 @@ playlistSelect.addEventListener("change", () => { if (playlistSelect.value) load
 //  CLICKER / playback navigation
 // ════════════════════════════════════════════════════════════
 let playbackQueue = null, playbackIndex = -1;
+// The queue and the place in it the projector shows. Not the same as the queue
+// above: an armed playlist entry is next, not on screen.
+let onScreen = null;    // { q, i }
+
+// Marks the card that is on the projector, in every grid. It used to be set
+// where a card was clicked, so a song's card still said LIVE after a verse was
+// shown, or after the screen was cleared, and a card of another song could.
+function updateLiveMarks() {
+  document.body.classList.toggle("screenOff", !screenVisible);
+  const o = onScreen, q = o && o.q;
+  const songKey = q && isOpenSong(q) && q.slides[o.i] ? q.slides[o.i].key : null;
+  sectionsContainer.querySelectorAll(".slideCard").forEach(c => c.classList.toggle("live", !!songKey && c.dataset.key === songKey));
+  const mark = (gridId, idx) => document.getElementById(gridId).querySelectorAll(".slideCard")
+    .forEach(c => c.classList.toggle("live", Number(c.dataset.idx) === idx));
+  mark("presSlideGrid", q && q.type === "pres" && currentPresentation && q.presId === currentPresentation.id ? o.i : -1);
+  mark("annSlideGrid", q && q.type === "ann" && q.setId === annCurrentSetId ? o.i : -1);
+}
+
+// The page was reloaded (another interface language) while the projector went
+// on showing its slide: take over from there, so "hide", the phone and the
+// stream button say what is really the case.
+window.outputApi.current().then((st) => {
+  if (!st) return;
+  if (st.projector && !lastShownPayload) {
+    lastShownPayload = st.projector;
+    lastBaseTheme = st.projector.theme;
+    screenVisible = true;
+    updateLiveMarks();
+    remoteSync();
+  }
+  if (st.blackout) { streamBlackout = true; refreshStreamDot(); }
+}).catch(() => {});
 
 // Clicker, keyboard and phone steps run one at a time, in the order they were
 // pressed: a step waits for the core (a verse, a song to open), and two quick
@@ -4527,29 +5116,20 @@ function inOrder(fn, droppable) {
   return run;
 }
 
-// Moves the live Bible position to the neighbouring chapter (crossing into the
-// next or previous book when needed). Returns false at the very start of
-// Genesis or the very end of Revelation.
-async function stepBibleChapter(delta) {
-  let book = currentBook, chapter = currentChapter + delta;
-  const bi = books.findIndex(b => b.osis === currentBook.osis);
-  if (chapter < 1) {
-    if (bi <= 0) return false;
-    book = books[bi - 1]; chapter = book.chapterCount;
-  } else if (chapter > currentBook.chapterCount) {
-    if (bi < 0 || bi >= books.length - 1) return false;
-    book = books[bi + 1]; chapter = 1;
+// The chapter after (or before) the one being read, crossing into the next or
+// previous book. Null at the very start of Genesis or the end of Revelation.
+async function neighbourChapter(q, delta) {
+  const list = q.translationId === currentTranslationId && books.length ? books : await window.bibleApi.getBookList(q.translationId, window.i18n.getLang());
+  let bi = list.findIndex(b => b.osis === q.osis), chapter = q.chapter + delta;
+  if (bi < 0) return null;
+  if (chapter < 1 || chapter > list[bi].chapterCount) {
+    bi += delta;
+    if (bi < 0 || bi >= list.length) return null;
+    chapter = delta > 0 ? 1 : list[bi].chapterCount;
   }
-  const count = await window.bibleApi.getChapterVerseCount(currentTranslationId, book.osis, chapter);
-  if (!count) return false;
-  currentBook = book;
-  currentChapter = chapter;
-  currentVerse = delta > 0 ? 1 : count;
-  playbackQueue = { type: "bible", count };
-  playbackIndex = currentVerse - 1;
-  renderBookList(bookSearch.value);
-  renderChapters();
-  return true;
+  const next = await bibleQueue(q.translationId, list[bi].osis, chapter);
+  if (next) next.fromPlaylist = q.fromPlaylist;
+  return next;
 }
 
 async function clickerStep(dir) {
@@ -4560,45 +5140,55 @@ async function clickerStep(dir) {
   if (playbackIndex < 0 && dir !== "next") return;
   if (playbackQueue.armed && dir !== "next") return;
   const delta = dir === "next" ? 1 : -1;
+  if (playbackQueue.type === "gap") { await advancePlaylist(); return; }
   if (playbackQueue.type === "plMedia") {
     if (dir !== "next") return;
     if (playbackIndex < 0) { playbackIndex = 0; showPlaylistMedia(playbackQueue.item); }
     else await advancePlaylist();
     return;
   }
-  if (playbackQueue.type === "bible" && playbackQueue.armed) {
-    // First Next after picking a verse entry in the playlist: show that verse.
-    playbackQueue.armed = false;
-    if (!currentBook || !currentTranslationId) return;
-    const v = await window.bibleApi.getVerse(currentTranslationId, currentBook.osis, currentChapter, currentVerse, window.i18n.getLang());
-    if (v) { previewText.textContent = v.text; showOnOutput({ text: v.text, reference: buildVerseRef(v), theme: bibleTheme }); }
-    return;
-  }
   if (playbackQueue.type === "bible") {
-    // The active translation can be deleted while a verse is live; without
-    // this the remote would crash the control window mid-service.
-    if (!currentBook || !currentTranslationId) return;
+    const q = playbackQueue;
+    // First Next after picking a verse entry in the playlist: show that verse.
+    if (q.armed) { q.armed = false; showBibleVerse(); return; }
+    // The Bible tab moves along while it is open at the verse being read; an
+    // operator looking up something else is left where they are.
+    const follow = bibleViewFollows(q);
+    // A picked passage is one slide: Next/Prev leave it for the verse after
+    // its end / before its start, not for the next verse inside it.
+    if (q.verses && q.verses.length > 1) {
+      const first = q.verses[0], last = q.verses[q.verses.length - 1];
+      const ni = delta > 0 ? last : first - 2;
+      if (ni < 0 || ni >= q.count) {
+        const next = await neighbourChapter(q, delta);
+        if (!next || playbackQueue !== q) return;
+        playbackQueue = next;
+        playbackIndex = delta > 0 ? 0 : next.count - 1;
+      } else {
+        delete q.verses;
+        playbackIndex = ni;
+      }
+      showBibleVerse();
+      if (follow) followLiveVerse();
+      return;
+    }
     const ni = playbackIndex + delta;
-    if (ni < 0 || ni >= playbackQueue.count) {
+    if (ni < 0 || ni >= q.count) {
       // Reading on: past the last verse go to the next chapter (or book),
       // before the first verse go back to the end of the previous one.
-      const moved = await stepBibleChapter(delta);
-      if (!moved) return;
-    } else {
-      playbackIndex = ni;
-      currentVerse = ni + 1;
-    }
-    verseList.querySelectorAll(".verseRow").forEach(e => e.classList.toggle("active", Number(e.dataset.v) === currentVerse));
-    const v = await window.bibleApi.getVerse(currentTranslationId, currentBook.osis, currentChapter, currentVerse, window.i18n.getLang());
-    if (v) { previewText.textContent = v.text; showOnOutput({ text: v.text, reference: buildVerseRef(v), theme: bibleTheme }); }
+      const next = await neighbourChapter(q, delta);
+      if (!next || playbackQueue !== q) return;
+      playbackQueue = next;
+      playbackIndex = delta > 0 ? 0 : next.count - 1;
+    } else playbackIndex = ni;
+    showBibleVerse();
+    if (follow) followLiveVerse();
   } else if (playbackQueue.type === "song") {
     const ni = playbackIndex + delta;
     if (ni >= playbackQueue.slides.length && playbackQueue.fromPlaylist) { await advancePlaylist(); return; }
     if (ni < 0 || ni >= playbackQueue.slides.length) return;
     playbackIndex = ni;
     const item = playbackQueue.slides[ni];
-    liveSongKey = item.key;
-    sectionsContainer.querySelectorAll(".slideCard").forEach(c => c.classList.toggle("live", c.dataset.key === liveSongKey));
     showOnOutput({ text: item.text, theme: songTheme });
   } else if (playbackQueue.type === "pres") {
     const ni = playbackIndex + delta;
@@ -4606,16 +5196,12 @@ async function clickerStep(dir) {
     if (ni < 0 || ni >= playbackQueue.slides.length) return;
     playbackIndex = ni;
     const slide = playbackQueue.slides[ni];
-    const grid = document.getElementById("presSlideGrid");
-    grid.querySelectorAll(".slideCard").forEach(c => c.classList.toggle("live", Number(c.dataset.idx) === ni));
     showOnOutput({ text: slide.text || "", image: slide.imagePath ? toFileUrl(slide.imagePath) : null });
   } else if (playbackQueue.type === "ann") {
     const ni = playbackIndex + delta;
-    if (ni < 0 || ni >= annImages.length) return;
+    if (ni < 0 || ni >= playbackQueue.items.length) return;
     playbackIndex = ni;
-    const grid = document.getElementById("annSlideGrid");
-    grid.querySelectorAll(".slideCard").forEach(c => c.classList.toggle("live", Number(c.dataset.idx) === ni));
-    const it = annImages[ni];
+    const it = playbackQueue.items[ni];
     showOnOutput(isVideoFile(it.file) ? { text: "", video: toFileUrl(it.path) } : { text: "", image: toFileUrl(it.path) });
   }
 }
@@ -4640,7 +5226,10 @@ const OVERLAY_CLOSERS = [
 document.addEventListener("keydown", (e) => {
   const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : "";
   const typing = tag === "input" || tag === "textarea" || tag === "select" || e.target.isContentEditable;
-  if (typing) return;
+  // Presenter remotes send Page Up / Page Down, which mean nothing in a
+  // one-line field: a cursor left in the search box must not switch the
+  // remote off. (In the lyrics field they scroll the text, as usual.)
+  if (typing && !(tag !== "textarea" && (e.key === "PageDown" || e.key === "PageUp"))) return;
   // A dialog is open: Esc closes IT (and Enter confirms a question). It must
   // never blank the projector or step slides hidden behind the dialog.
   const open = OVERLAY_CLOSERS.find(([ov]) => {
@@ -4709,38 +5298,44 @@ function remoteQueueInfo() {
       prevSec = s.sectionIdx;
       return { t: s.text || "", sec };
     });
-    title = (currentSong && currentSong.title) || "";
-    id = (currentSong && currentSong.id) || "";
+    title = q.title || "";
+    id = q.song.id || "";
   } else if (q.type === "pres") {
     slides = (q.slides || []).map((s) => ({ t: s.text || "", img: s.imagePath || null }));
-    title = (currentPresentation && currentPresentation.title) || "";
-    id = (currentPresentation && currentPresentation.id) || "";
+    title = q.title || "";
+    id = q.presId || "";
   } else if (q.type === "ann") {
-    slides = annImages.map((it) => ({ t: "", img: it.path || null, v: isVideoFile(it.file) }));
-    title = (annImages[0] && annImages[0].label) || "";
+    slides = q.items.map((it) => ({ t: "", img: it.path || null, v: isVideoFile(it.file) }));
+    title = q.title || "";
+    id = q.setId || "";
   } else if (q.type === "plMedia") {
     const it = q.item || {};
     slides = [{ t: it.imagePath ? "" : (it.text || ""), img: it.imagePath || null, v: isVideoFile(it.imagePath) }];
     title = playlistItemLabel(it);
   } else if (q.type === "bible") {
-    const texts = {};
-    verseList.querySelectorAll(".verseRow").forEach((r) => { texts[r.dataset.v] = (r.querySelector(".vt") || {}).textContent || ""; });
-    const count = q.count || 0;
-    slides = Array.from({ length: count }, (_, i) => ({ n: i + 1, t: texts[i + 1] || "" }));
-    title = currentBook ? `${currentBook.name} ${currentChapter}` : "";
-    id = `${currentTranslationId}|${currentBook && currentBook.osis}|${currentChapter}`;
+    const selText = bibleSelectionText(q);
+    if (selText !== null) {
+      slides = [{ n: 1, t: selText }];
+      title = `${q.bookName} ${q.chapter}:${formatVerseRange(q.verses)}`;
+      id = `${q.translationId}|${q.osis}|${q.chapter}|${q.verses.join(",")}`;
+    } else {
+      slides = q.texts.map((t, i) => ({ n: i + 1, t: t || "" }));
+      title = `${q.bookName} ${q.chapter}`;
+      id = `${q.translationId}|${q.osis}|${q.chapter}`;
+    }
   }
   const sig = q.type + ":" + id + ":" + slides.length + ":" +
-    remoteHash(slides.map((s) => (s.sec || "") + "\u0001" + s.t + "\u0001" + (s.img || "")).join("\u0002"));
+    remoteHash(slides.map((s) => (s.sec || "") + "\u0001" + s.t + "\u0001" + String(s.img || "").split(/[\\/]/).pop()).join("\u0002"));
   const armed = !!q.armed || playbackIndex < 0;
-  return { queue: { type: q.type, index: playbackIndex, armed, title }, slides, sig };
+  const index = q.type === "bible" && bibleSelectionText(q) !== null ? 0 : playbackIndex;
+  return { queue: { type: q.type, index, armed, title }, slides, sig };
 }
 
 function remoteNextText() {
   // An armed verse is shown as it is by the first Next, not the one after it.
   if (playbackQueue && playbackQueue.type === "bible" && playbackQueue.armed) {
-    const row = verseList.querySelector(`.verseRow[data-v="${currentVerse}"] .vt`);
-    return row ? row.textContent : "";
+    const selText = bibleSelectionText(playbackQueue);
+    return selText !== null ? selText : (playbackQueue.texts[playbackIndex] || "");
   }
   return peekNextSlideText();
 }
@@ -4777,7 +5372,7 @@ function pushRemoteState() {
       items: (currentPlaylist.items || []).map((it) => ({ type: it.type, label: playlistItemLabel(it) })),
     } : null,
     playlists: (playlists || []).map((p) => ({ id: p.id, name: p.name })),
-    presOpen: playbackQueue && playbackQueue.type === "pres" && currentPresentation ? currentPresentation.id : null,
+    presOpen: playbackQueue && playbackQueue.type === "pres" ? playbackQueue.presId : null,
   };
   // The presentation library, for the phone's Presentations tab.
   const pres = (presentations || []).map((p) => ({ id: p.id, title: p.title || "", n: p.slideCount || 0, col: p.collection || "" }));
@@ -4813,13 +5408,11 @@ async function remoteGoSlide(idx, sig) {
   if (!(idx >= 0 && idx < info.slides.length)) return;
   if (q.type === "plMedia") { playbackIndex = 0; showPlaylistMedia(q.item); return; }
   if (q.type === "bible") {
-    if (!currentBook || !currentTranslationId) return;
     q.armed = false;
-    currentVerse = idx + 1;
+    const follow = bibleViewFollows(q);
     playbackIndex = idx;
-    verseList.querySelectorAll(".verseRow").forEach((e) => e.classList.toggle("active", Number(e.dataset.v) === currentVerse));
-    const v = await window.bibleApi.getVerse(currentTranslationId, currentBook.osis, currentChapter, currentVerse, window.i18n.getLang());
-    if (v) { previewText.textContent = v.text; showOnOutput({ text: v.text, reference: buildVerseRef(v), theme: bibleTheme }); }
+    showBibleVerse();
+    if (follow) followLiveVerse();
     return;
   }
   q.armed = false;
@@ -4831,14 +5424,13 @@ async function remoteGoSlide(idx, sig) {
 // shows slide 1, a tap on a slide shows that one. The one already running is
 // left where it is.
 async function remoteOpenPresentation(id) {
-  if (playbackQueue && playbackQueue.type === "pres" && currentPresentation && currentPresentation.id === id) return;
+  if (playbackQueue && playbackQueue.type === "pres" && playbackQueue.presId === id) return;
   switchTab("presView");
   await loadPresentation(id);
   if (!currentPresentation || currentPresentation.id !== id || !(currentPresentation.slides || []).length) return;
   const plItem = currentPlaylist && livePlIdx >= 0 ? currentPlaylist.items[livePlIdx] : null;
-  playbackQueue = { type: "pres", slides: currentPresentation.slides, fromPlaylist: !!(plItem && plItem.type === "presentation" && plItem.presId === id) };
+  playbackQueue = presQueue(!!(plItem && plItem.type === "presentation" && plItem.presId === id));
   playbackIndex = -1;
-  document.getElementById("presSlideGrid").querySelectorAll(".slideCard").forEach((c) => c.classList.remove("live"));
 }
 
 window.remoteApi?.onCommand((c) => {

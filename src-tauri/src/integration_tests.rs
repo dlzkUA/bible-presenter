@@ -10,7 +10,7 @@ use crate::remote::{self, Remote};
 use crate::state::AppState;
 use crate::store::{read_json_safe, str_of, Paths};
 use crate::webcast::Webcast;
-use crate::{bible, propres, sse};
+use crate::{bible, library, propres, sse};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::io::BufRead;
@@ -112,6 +112,35 @@ fn bible_import_then_search() {
     assert_eq!(hits.len(), 1, "{hits:?}");
     assert_eq!(hits[0]["osis"], "John");
     assert_eq!((hits[0]["chapter"].as_u64(), hits[0]["verse"].as_u64()), (Some(3), Some(16)));
+    // Punctuation doesn't matter, and the words may be remembered out of order:
+    // the exact phrase comes first.
+    let hits = bible::search(&st, &json!({ "translationId": a["id"], "query": "word with god" })).unwrap();
+    assert_eq!(hits.as_array().unwrap().len(), 1, "{hits}");
+    let hits = bible::search(&st, &json!({ "translationId": a["id"], "query": "world son" })).unwrap();
+    let hits = hits.as_array().unwrap();
+    assert_eq!(hits.len(), 2, "{hits:?}");
+    let hits = bible::search(&st, &json!({ "translationId": a["id"], "query": "the world;" })).unwrap();
+    assert_eq!(hits[0]["verse"], 16, "{hits}");
+}
+
+#[test]
+fn song_search_finds_titles_and_lyrics() {
+    let d = TempData::new();
+    let p = d.paths();
+    library::save_song(&p, &json!({ "title": "Amazing Grace", "sections": [{ "name": "Verse 1", "slides": ["Amazing grace how sweet the sound\nThat saved a wretch like me"] }], "collection": "Hymns" })).unwrap();
+    library::save_song(&p, &json!({ "title": "Other", "sections": [{ "name": "Chorus", "slides": ["My chains are gone\nI've been set free"] }] })).unwrap();
+    let hits = crate::songindex::search(&p.songs, "GRACE", 10);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0]["line"], "", "a title hit needs no line");
+    let hits = crate::songindex::search(&p.songs, "chains free", 10);
+    assert_eq!(hits[0]["title"], "Other");
+    assert_eq!(hits[0]["line"], "My chains are gone");
+    // An edited song is found by its new words straight away.
+    let id = hits[0]["id"].as_str().unwrap().to_string();
+    library::save_song(&p, &json!({ "id": id, "title": "Other", "sections": [{ "name": "Chorus", "slides": ["New words here"] }] })).unwrap();
+    assert!(crate::songindex::search(&p.songs, "chains", 10).is_empty());
+    assert_eq!(crate::songindex::search(&p.songs, "new words", 10).len(), 1);
+    assert_eq!(crate::songindex::entries(&p.songs).len(), 2);
 }
 
 // ---------------------------------------------------------------- ProPresenter
@@ -479,6 +508,38 @@ fn live_output_websocket_and_vmix_file() {
 }
 
 #[test]
+fn local_media_server_gives_tiles_small_copies() {
+    let d = TempData::new();
+    let paths = d.paths();
+    std::fs::create_dir_all(&paths.media).unwrap();
+    std::fs::create_dir_all(&paths.backgrounds).unwrap();
+    image::RgbImage::from_pixel(2000, 1000, image::Rgb([200, 30, 30])).save(paths.media.join("big photo.jpg")).unwrap();
+    std::fs::write(paths.media.join("clip.mp4"), b"not a picture").unwrap();
+    let l = crate::localmedia::start(&paths).unwrap();
+    let c = http();
+    let url = format!("{}t/m/{}", l.base, "big%20photo.jpg");
+    let r = c.get(&url).send().unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.headers()["content-type"], "image/jpeg");
+    let small = image::load_from_memory(&r.bytes().unwrap()).unwrap();
+    assert_eq!((small.width(), small.height()), (480, 240));
+    // Kept for next time, in the data folder.
+    assert_eq!(std::fs::read_dir(paths.root.join(".thumbs")).unwrap().count(), 1);
+    assert_eq!(c.get(&url).send().unwrap().status(), 200);
+    let port_base = l.base.split('/').take(3).collect::<Vec<_>>().join("/");
+    for bad in [
+        format!("{}t/m/clip.mp4", l.base),                             // not a picture
+        format!("{}t/m/..%2Fsettings.json", l.base),                   // outside the folder
+        format!("{}t/b/big%20photo.jpg", l.base),                      // other folder
+        format!("{}t/f/big%20photo.jpg", l.base),                      // fonts have no tiles
+        format!("{port_base}/{}/t/m/big%20photo.jpg", "0".repeat(32)), // wrong token
+    ] {
+        assert_eq!(c.get(&bad).send().unwrap().status(), 404, "{bad}");
+    }
+    assert_eq!(c.get(&url).header("Host", "evil.example.com").send().unwrap().status(), 404);
+}
+
+#[test]
 fn local_media_server_serves_only_the_media_folders() {
     let d = TempData::new();
     let paths = d.paths();
@@ -674,4 +735,76 @@ fn live_output_serves_font_files_by_id_only() {
     // Same host check as every other route.
     assert_eq!(c.get(format!("{base}{url}")).header("Host", "evil.example.com").send().unwrap().status(), 403);
     w.stop();
+}
+
+#[test]
+fn propresenter_group_twice_in_a_row_is_one_part() {
+    use base64::Engine as _;
+    use prost::Message as _;
+    let rtf = |t: &str| base64::engine::general_purpose::STANDARD.encode(format!("{{\\rtf1\\ansi {t}}}"));
+    let cue = |id: &str, t: &str| json!({ "uuid": { "string": id }, "actions": [{ "type": "ACTION_TYPE_PRESENTATION_SLIDE",
+        "slide": { "presentation": { "baseSlide": { "elements": [{ "element": { "text": { "rtfData": rtf(t) } } }] } } } }] });
+    let group = |id: &str, name: &str, cues: &[&str]| json!({ "group": { "uuid": { "string": id }, "name": name },
+        "cueIdentifiers": cues.iter().map(|c| json!({ "string": c })).collect::<Vec<_>>() });
+    let doc = json!({
+        "name": "Twice",
+        "cues": [cue("c1", "Verse line"), cue("c2", "Chorus one"), cue("c3", "Chorus two")],
+        "cueGroups": [group("gv", "Verse 1", &["c1"]), group("gc", "Chorus", &["c2", "c3"])],
+        "arrangements": [{ "uuid": { "string": "a1" }, "groupIdentifiers": [{ "string": "gv" }, { "string": "gc" }, { "string": "gc" }] }],
+        "selectedArrangement": { "string": "a1" }
+    });
+    let desc = propres::POOL.get_message_by_name("rv.data.Presentation").unwrap();
+    let bytes = prost_reflect::DynamicMessage::deserialize(desc, doc).unwrap().encode_to_vec();
+    let d = TempData::new();
+    let path = d.0.join("Twice.pro");
+    std::fs::write(&path, bytes).unwrap();
+    let s = propres::import_pro_file(&path).unwrap();
+    let secs = s["sections"].as_array().unwrap();
+    assert_eq!(secs.len(), 2, "{s}");
+    assert_eq!(secs[1]["name"], "Chorus");
+    // Played exactly as before: the chorus twice.
+    let slides: Vec<&str> = secs[1]["slides"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect();
+    assert_eq!(slides, vec!["Chorus one", "Chorus two", "Chorus one", "Chorus two"]);
+}
+
+/// vMix or a stage tablet that was cut off while the screen was cleared, or
+/// while the output was off, must not go on showing the old words.
+#[test]
+fn a_page_that_reconnects_is_told_the_screen_is_empty() {
+    let w = crate::webcast::Webcast::default();
+    w.start(0, std::sync::Arc::new(|_: &str| None)).unwrap();
+    let port = w.status()["port"].as_u64().unwrap();
+    w.broadcast("slide", &json!({ "text": "Verse" }));
+    w.broadcast_stage(Some(&json!({ "text": "Verse" })));
+    let mut s = ws_open(port, "/ws", None).1.unwrap();
+    assert_eq!(ws_event(&mut s, "slide")["text"], "Verse");
+    w.broadcast("clear", &json!({}));
+    w.broadcast_stage(None);
+    let mut again = ws_open(port, "/ws", None).1.unwrap();
+    ws_event(&mut again, "clear");
+    let mut stage = ws_open(port, "/ws?role=stage", None).1.unwrap();
+    ws_event(&mut stage, "stageClear");
+    // Switching the output off takes the words down too.
+    w.broadcast("slide", &json!({ "text": "Verse 2" }));
+    ws_event(&mut again, "slide");
+    w.stop();
+    ws_event(&mut again, "clear");
+}
+
+#[test]
+fn bible_files_in_older_encodings_import_readably() {
+    let d = TempData::new();
+    let paths = d.paths();
+    let xml = "<?xml version=\"1.0\" encoding=\"ENC\"?><XMLBIBLE biblename=\"Синодальний\"><BIBLEBOOK bnumber=\"43\" bname=\"Івана\"><CHAPTER cnumber=\"3\"><VERS vnumber=\"16\">Так Бог полюбив світ</VERS></CHAPTER></BIBLEBOOK></XMLBIBLE>";
+    let cp1251 = encoding_rs::WINDOWS_1251.encode(&xml.replace("ENC", "windows-1251")).0.to_vec();
+    let mut utf16 = vec![0xFF, 0xFE];
+    utf16.extend(xml.replace("ENC", "utf-16").encode_utf16().flat_map(|u| u.to_le_bytes()));
+    for (name, bytes) in [("a.xml", cp1251), ("b.xml", utf16), ("c.xml", xml.replace("ENC", "utf-8").into_bytes())] {
+        let f = d.0.join(name);
+        std::fs::write(&f, bytes).unwrap();
+        let info = bible::import_bible_xml(&f, &bible::canonical_books("uk"), &paths.bibles, None).unwrap();
+        assert_eq!(info["name"], "Синодальний", "{name}");
+        let saved = std::fs::read_to_string(paths.bibles.join(format!("{}.json", info["id"].as_str().unwrap()))).unwrap();
+        assert!(saved.contains("Так Бог полюбив світ"), "{name}");
+    }
 }

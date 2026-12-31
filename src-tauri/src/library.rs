@@ -49,11 +49,13 @@ pub fn handle(app: &AppHandle, st: &AppState, ch: &str, arg: &Value) -> Option<R
             Ok(json!(all_song_collections(p)))
         }
         "songs:list" => Ok(Value::Array(
-            list_json_dir(&p.songs)
-                .into_iter()
-                .map(|(id, d)| json!({ "id": id, "title": d.get("title").cloned().unwrap_or(Value::Null), "collection": str_of(&d, "collection") }))
+            crate::songindex::entries(&p.songs)
+                .iter()
+                .map(|e| json!({ "id": e.id, "title": e.title, "collection": e.collection }))
                 .collect(),
         )),
+        // Title and lyrics search for the song list (songindex.rs).
+        "songs:search" => Ok(Value::Array(crate::songindex::search(&p.songs, arg.as_str().unwrap_or(""), 200))),
         "songs:get" => {
             let id = arg.as_str().unwrap_or("");
             Ok(if is_safe_id(id) { read_json_safe(&p.songs.join(format!("{id}.json"))).unwrap_or(Value::Null) } else { Value::Null })
@@ -198,14 +200,20 @@ pub fn handle(app: &AppHandle, st: &AppState, ch: &str, arg: &Value) -> Option<R
         }
         "backgrounds:import" => {
             let files = dialogs::pick_files(app, &st.t("Додати фони (картинки та відео)"), &[(&st.t("Картинки та відео"), &MEDIA_EXT)]);
+            // One unreadable file doesn't stop the others; an error is shown
+            // only when nothing could be added.
             let mut added = Vec::new();
+            let mut failed = None;
             for src in files {
                 match add_background(p, &src, &basename(&p2s(&src)), false, added.len()) {
                     Ok(v) => added.push(v),
-                    Err(e) => return Some(Err(e)),
+                    Err(e) => failed = Some(e),
                 }
             }
-            Ok(json!(added))
+            match failed {
+                Some(e) if added.is_empty() => Err(e),
+                _ => Ok(json!(added)),
+            }
         }
         "backgrounds:importPaths" => {
             let mut added = Vec::new();
@@ -410,7 +418,7 @@ fn remember_collection(p: &Paths, name: &str) {
 fn all_song_collections(p: &Paths) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    let derived = list_json_dir(&p.songs).into_iter().map(|(_, d)| str_of(&d, "collection").to_string());
+    let derived = crate::songindex::entries(&p.songs).into_iter().map(|e| e.collection.clone());
     for c in read_song_collections(p).into_iter().chain(derived) {
         if !c.is_empty() && seen.insert(c.clone()) {
             out.push(c);
@@ -435,6 +443,7 @@ pub fn save_song(p: &Paths, song: &Value) -> R {
     remember_collection(p, &collection);
     let fp = json_path(&p.songs, &id)?;
     write_json_atomic(&fp, &to_save, true)?;
+    crate::songindex::forget(&p.songs, &id);
     Ok(with_id(&id, &to_save))
 }
 
@@ -452,6 +461,14 @@ fn export_song(app: &AppHandle, st: &AppState, id: &str) -> R {
     Ok(json!(p2s(&fp)))
 }
 
+// A song must carry at least one section with a slides array: a theme or
+// playlist picked by mistake used to become an empty song.
+fn valid_song_shape(v: &Value) -> bool {
+    v.get("sections").and_then(|s| s.as_array()).map(|a| {
+        !a.is_empty() && a.iter().all(|sec| sec.is_object() && sec.get("slides").map(|x| x.is_array()).unwrap_or(false))
+    }) == Some(true)
+}
+
 fn import_song_files(app: &AppHandle, st: &AppState) -> R {
     let p = &st.paths;
     let files = dialogs::pick_files(app, &st.t("Імпортувати пісню (JSON)"), &[("Bible Presenter Song", &["json"])]);
@@ -462,9 +479,7 @@ fn import_song_files(app: &AppHandle, st: &AppState) -> R {
         let raw = read_text_limited(&fp, MAX_JSON).ok().and_then(|t| serde_json::from_str::<Value>(strip_bom(&t)).ok());
         // Only files that really carry song sections: a theme or playlist
         // picked by mistake used to become an empty song.
-        let ok = raw.as_ref().and_then(|r| r.get("sections")).and_then(|s| s.as_array()).map(|a| {
-            !a.is_empty() && a.iter().all(|sec| sec.is_object() && sec.get("slides").map(|x| x.is_array()).unwrap_or(false))
-        }) == Some(true);
+        let ok = raw.as_ref().map(valid_song_shape) == Some(true);
         if !ok {
             failed.push(name);
             continue;
@@ -553,7 +568,8 @@ fn import_playlist(app: &AppHandle, st: &AppState) -> R {
                 continue;
             }
             let sp = p.songs.join(format!("{sid}.json"));
-            if !sp.exists() && write_json_atomic(&sp, song, true).is_ok() {
+            if !sp.exists() && valid_song_shape(song) && write_json_atomic(&sp, song, true).is_ok() {
+                remember_collection(p, str_of(song, "collection"));
                 added += 1;
             }
         }
@@ -614,6 +630,12 @@ fn theme_fields(t: &Value, imported: bool) -> Value {
         "lineHeight": num_or(t, "lineHeight", 1.3),
         "lineGap": num_or(t, "lineGap", 0.0),
         "shadow": t.get("shadow") != Some(&json!(false)),
+        // Imported ProPresenter themes carry these; the editor has no controls
+        // for them, so they must survive a save instead of being dropped.
+        "italic": truthy("italic"),
+        "outline": truthy("outline"),
+        "outlineColor": or_null("outlineColor"),
+        "outlineWidth": num_or(t, "outlineWidth", 0.0),
         // "Fit text to the screen": fontSize is then the largest size.
         "autoFit": truthy("autoFit"),
         "target": s_or("target", "both"),
@@ -660,8 +682,18 @@ fn import_theme(app: &AppHandle, st: &AppState) -> R {
     let raw: Value = serde_json::from_str(strip_bom(&text)).map_err(|e| format!("JSON.parse: {e}"))?;
     // A song or playlist picked by mistake must not turn into an empty theme.
     let o = raw.as_object();
+    // Fields only a live-output (stream) theme has: a stream theme has no
+    // sections/items either, so without this it passed as a projector theme.
+    const STREAM_ONLY: [&str; 23] = [
+        "useOwnTheme", "barColor", "barOpacity", "position", "pageBg", "joinLines", "showRef",
+        "barMode", "barFullWidth", "barPadding", "refSeparate", "refBgColor", "refColor",
+        "refAlign", "refBold", "refPosition", "refSize", "barRadius", "barInset", "offsetY",
+        "offsetX", "scale", "shadowStrength",
+    ];
     let looks_like_theme = o.map(|o| {
-        !o.get("sections").map(|v| v.is_array()).unwrap_or(false)
+        str_of(&raw, "format") != "bible-presenter-stream-theme"
+            && !STREAM_ONLY.iter().any(|k| o.contains_key(*k))
+            && !o.get("sections").map(|v| v.is_array()).unwrap_or(false)
             && !o.get("items").map(|v| v.is_array()).unwrap_or(false)
             && ["fontSize", "fontFamily", "color", "background"].iter().any(|k| o.contains_key(*k))
     }) == Some(true);
@@ -703,7 +735,14 @@ fn import_stream_theme(app: &AppHandle, st: &AppState) -> R {
     };
     let text = read_text_limited(&fp, MAX_JSON)?;
     let raw: Value = serde_json::from_str(strip_bom(&text)).map_err(|e| format!("JSON.parse: {e}"))?;
-    let bad = !raw.is_object() || raw.get("sections").map(|v| v.is_array()).unwrap_or(false) || raw.get("items").map(|v| v.is_array()).unwrap_or(false);
+    // Projector themes have no sections/items either; their own fields tell
+    // them apart from a stream theme.
+    const PROJECTOR_ONLY: [&str; 6] = ["background", "valign", "bgFile", "bgType", "bgFit", "lineGap"];
+    let bad = !raw.is_object()
+        || str_of(&raw, "format") == "bible-presenter-theme"
+        || PROJECTOR_ONLY.iter().any(|k| raw.get(*k).is_some())
+        || raw.get("sections").map(|v| v.is_array()).unwrap_or(false)
+        || raw.get("items").map(|v| v.is_array()).unwrap_or(false);
     if bad {
         return Err("WRONG_FILE_KIND".into());
     }
@@ -807,6 +846,16 @@ fn add_background(p: &Paths, src: &Path, name: &str, temp: bool, n: usize) -> R 
 // ---- media sets ----
 fn media_used_elsewhere(p: &Paths, id: &str) -> HashSet<String> {
     let mut used = HashSet::new();
+    // A theme can use a picture from Media as its background, and a service
+    // plan points at the file itself: neither may lose it with the set.
+    for (_, d) in list_json_dir(&p.themes) {
+        used.insert(basename(str_of(&d, "bgFile")));
+    }
+    for (_, d) in list_json_dir(&p.playlists) {
+        for it in d.get("items").and_then(|a| a.as_array()).map(|a| a.as_slice()).unwrap_or(&[]) {
+            used.insert(basename(str_of(it, "imagePath")));
+        }
+    }
     for (oid, d) in list_json_dir(&p.announcements) {
         if oid == id {
             continue;
@@ -829,21 +878,23 @@ fn add_media(st: &AppState, items: Vec<Incoming>, existing: Option<&str>, defaul
     let p = &st.paths;
     let stamp = stamp36();
     let mut copied: Vec<String> = Vec::new();
+    let mut failed = None;
     for (idx, it) in items.iter().enumerate() {
         let ext = extname(&it.name);
         let out = format!("{}-{}-{}{}", slugify(&stem(&it.name)), stamp, idx, ext);
         match place(&it.path, &p.media.join(&out), it.temp) {
             Ok(_) => copied.push(out),
             Err(e) => {
-                if from_dialog {
-                    return Err(e);
-                }
-                eprintln!("Skipping dropped media {}: {e}", it.name);
+                eprintln!("Skipping media {}: {e}", it.name);
+                failed = Some(e);
             }
         }
     }
     if copied.is_empty() {
-        return Ok(Value::Null);
+        return match failed {
+            Some(e) if from_dialog => Err(e),
+            _ => Ok(Value::Null),
+        };
     }
     if let Some(id) = existing.filter(|s| !s.is_empty()) {
         if let Ok(fp) = json_path(&p.announcements, id) {
@@ -887,7 +938,7 @@ pub fn song_fingerprint(song: &Value) -> String {
 }
 
 pub fn library_fingerprints(p: &Paths) -> HashSet<String> {
-    list_json_dir(&p.songs).into_iter().map(|(_, d)| song_fingerprint(&d)).collect()
+    crate::songindex::entries(&p.songs).into_iter().map(|e| e.fingerprint.clone()).collect()
 }
 
 pub fn register_collections(p: &Paths, names: &[String]) {

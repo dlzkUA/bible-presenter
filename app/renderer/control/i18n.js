@@ -3,6 +3,9 @@
 // markup needs no changes; dynamic strings go through t().
 const I18N = {
   en: {
+    "Перемотка":"Seek",
+    "Відтворити":"Play","Пауза":"Pause","Повторювати":"Loop","Вибрати кілька віршів":"Select multiple verses","Обрано: {n}":"Selected: {n}",
+    "Пошук: назва або слова пісні":"Search: title or lyrics",
     "Скорочення перекладу біля посилання":"Translation abbreviation after the reference",
     "Скорочення":"Abbreviation",
     "Скорочення для «{name}»":"Abbreviation for “{name}”",
@@ -390,6 +393,9 @@ const I18N = {
     "Перехід між слайдами (наплив)":"Slide transition (crossfade)","Мова":"Language","OK":"OK",
   },
   ru: {
+    "Перемотка":"Перемотка",
+    "Відтворити":"Воспроизвести","Пауза":"Пауза","Повторювати":"Повторять","Вибрати кілька віршів":"Выбрать несколько стихов","Обрано: {n}":"Выбрано: {n}",
+    "Пошук: назва або слова пісні":"Поиск: название или слова песни",
     "Скорочення перекладу біля посилання":"Сокращение перевода рядом со ссылкой",
     "Скорочення":"Сокращение",
     "Скорочення для «{name}»":"Сокращение для «{name}»",
@@ -777,6 +783,9 @@ const I18N = {
     "Перехід між слайдами (наплив)":"Переход между слайдами (наплыв)","Мова":"Язык","OK":"OK",
   },
   es: {
+    "Перемотка":"Buscar",
+    "Відтворити":"Reproducir","Пауза":"Pausa","Повторювати":"Repetir","Вибрати кілька віршів":"Seleccionar varios versículos","Обрано: {n}":"Seleccionados: {n}",
+    "Пошук: назва або слова пісні":"Buscar: título o letra",
     "Скорочення перекладу біля посилання":"Abreviatura de la traducción junto a la referencia",
     "Скорочення":"Abreviatura",
     "Скорочення для «{name}»":"Abreviatura de «{name}»",
@@ -1164,6 +1173,9 @@ const I18N = {
     "Перехід між слайдами (наплив)":"Transición entre diapositivas","Мова":"Idioma","OK":"OK",
   },
   pt: {
+    "Перемотка":"Buscar",
+    "Відтворити":"Reproduzir","Пауза":"Pausa","Повторювати":"Repetir","Вибрати кілька віршів":"Selecionar vários versículos","Обрано: {n}":"Selecionados: {n}",
+    "Пошук: назва або слова пісні":"Buscar: título ou letra",
     "Скорочення перекладу біля посилання":"Sigla da tradução ao lado da referência",
     "Скорочення":"Sigla",
     "Скорочення для «{name}»":"Sigla de “{name}”",
@@ -1551,6 +1563,9 @@ const I18N = {
     "Перехід між слайдами (наплив)":"Transição entre slides","Мова":"Idioma","OK":"OK",
   },
   fr: {
+    "Перемотка":"Déplacer",
+    "Відтворити":"Lire","Пауза":"Pause","Повторювати":"Répéter","Вибрати кілька віршів":"Sélectionner plusieurs versets","Обрано: {n}":"Sélectionnés : {n}",
+    "Пошук: назва або слова пісні":"Rechercher : titre ou paroles",
     "Скорочення перекладу біля посилання":"Abréviation de la traduction après la référence",
     "Скорочення":"Abréviation",
     "Скорочення для «{name}»":"Abréviation pour « {name} »",
@@ -1938,6 +1953,9 @@ const I18N = {
     "Перехід між слайдами (наплив)":"Transition entre diapositives","Мова":"Langue","OK":"OK",
   },
   de: {
+    "Перемотка":"Spulen",
+    "Відтворити":"Abspielen","Пауза":"Pause","Повторювати":"Wiederholen","Вибрати кілька віршів":"Mehrere Verse auswählen","Обрано: {n}":"Ausgewählt: {n}",
+    "Пошук: назва або слова пісні":"Suche: Titel oder Liedtext",
     "Скорочення перекладу біля посилання":"Abkürzung der Übersetzung nach der Stellenangabe",
     "Скорочення":"Abkürzung",
     "Скорочення для «{name}»":"Abkürzung für „{name}“",
@@ -2325,6 +2343,9 @@ const I18N = {
     "Перехід між слайдами (наплив)":"Folienübergang (Überblendung)","Мова":"Sprache","OK":"OK",
   },
   pl: {
+    "Перемотка":"Przewijanie",
+    "Відтворити":"Odtwórz","Пауза":"Pauza","Повторювати":"Powtarzaj","Вибрати кілька віршів":"Wybierz kilka wersetów","Обрано: {n}":"Wybrano: {n}",
+    "Пошук: назва або слова пісні":"Szukaj: tytuł lub słowa",
     "Скорочення перекладу біля посилання":"Skrót przekładu obok odnośnika",
     "Скорочення":"Skrót",
     "Скорочення для «{name}»":"Skrót dla „{name}”",
@@ -2741,6 +2762,9 @@ const I18N = {
     "Фільтр книг":"Filtruj księgi",
   },
   cs: {
+    "Перемотка":"Posun",
+    "Відтворити":"Přehrát","Пауза":"Pauza","Повторювати":"Opakovat","Вибрати кілька віршів":"Vybrat více veršů","Обрано: {n}":"Vybráno: {n}",
+    "Пошук: назва або слова пісні":"Hledat: název nebo slova",
     "Скорочення перекладу біля посилання":"Zkratka překladu za odkazem",
     "Скорочення":"Zkratka",
     "Скорочення для «{name}»":"Zkratka pro „{name}“",
@@ -3157,6 +3181,9 @@ const I18N = {
     "Фільтр книг":"Filtr knih",
   },
   sk: {
+    "Перемотка":"Posun",
+    "Відтворити":"Prehrať","Пауза":"Pauza","Повторювати":"Opakovať","Вибрати кілька віршів":"Vybrať viac veršov","Обрано: {n}":"Vybrané: {n}",
+    "Пошук: назва або слова пісні":"Hľadať: názov alebo slová",
     "Скорочення перекладу біля посилання":"Skratka prekladu za odkazom",
     "Скорочення":"Skratka",
     "Скорочення для «{name}»":"Skratka pre „{name}“",
@@ -3573,6 +3600,9 @@ const I18N = {
     "Фільтр книг":"Filter kníh",
   },
   ro: {
+    "Перемотка":"Derulare",
+    "Відтворити":"Redă","Пауза":"Pauză","Повторювати":"Repetă","Вибрати кілька віршів":"Selectează mai multe versete","Обрано: {n}":"Selectate: {n}",
+    "Пошук: назва або слова пісні":"Caută: titlu sau versuri",
     "Скорочення перекладу біля посилання":"Abrevierea traducerii după referință",
     "Скорочення":"Abreviere",
     "Скорочення для «{name}»":"Abreviere pentru „{name}”",
@@ -3989,6 +4019,9 @@ const I18N = {
     "Фільтр книг":"Filtrează cărțile",
   },
   bg: {
+    "Перемотка":"Превъртане",
+    "Відтворити":"Възпроизведи","Пауза":"Пауза","Повторювати":"Повтаряй","Вибрати кілька віршів":"Избери няколко стиха","Обрано: {n}":"Избрани: {n}",
+    "Пошук: назва або слова пісні":"Търсене: заглавие или текст",
     "Скорочення перекладу біля посилання":"Съкращение на превода до препратката",
     "Скорочення":"Съкращение",
     "Скорочення для «{name}»":"Съкращение за „{name}“",
@@ -4405,6 +4438,9 @@ const I18N = {
     "Фільтр книг":"Филтър книги",
   },
   sr: {
+    "Перемотка":"Премотавање",
+    "Відтворити":"Пусти","Пауза":"Пауза","Повторювати":"Понављај","Вибрати кілька віршів":"Изабери више стихова","Обрано: {n}":"Изабрано: {n}",
+    "Пошук: назва або слова пісні":"Претрага: наслов или текст",
     "Скорочення перекладу біля посилання":"Скраћеница превода поред референце",
     "Скорочення":"Скраћеница",
     "Скорочення для «{name}»":"Скраћеница за „{name}“",
@@ -4821,6 +4857,9 @@ const I18N = {
     "Фільтр книг":"Филтер књига",
   },
   hr: {
+    "Перемотка":"Pomicanje",
+    "Відтворити":"Reproduciraj","Пауза":"Pauza","Повторювати":"Ponavljaj","Вибрати кілька віршів":"Odaberi više stihova","Обрано: {n}":"Odabrano: {n}",
+    "Пошук: назва або слова пісні":"Traži: naslov ili tekst",
     "Скорочення перекладу біля посилання":"Kratica prijevoda uz referencu",
     "Скорочення":"Kratica",
     "Скорочення для «{name}»":"Kratica za „{name}“",
@@ -5237,6 +5276,9 @@ const I18N = {
     "Фільтр книг":"Filtriraj knjige",
   },
   hu: {
+    "Перемотка":"Tekerés",
+    "Відтворити":"Lejátszás","Пауза":"Szünet","Повторювати":"Ismétlés","Вибрати кілька віршів":"Több vers kijelölése","Обрано: {n}":"Kijelölve: {n}",
+    "Пошук: назва або слова пісні":"Keresés: cím vagy dalszöveg",
     "Скорочення перекладу біля посилання":"A fordítás rövidítése a hivatkozás után",
     "Скорочення":"Rövidítés",
     "Скорочення для «{name}»":"Rövidítés: „{name}”",
@@ -5653,6 +5695,9 @@ const I18N = {
     "Фільтр книг":"Könyvek szűrése",
   },
   it: {
+    "Перемотка":"Scorrimento",
+    "Відтворити":"Riproduci","Пауза":"Pausa","Повторювати":"Ripeti","Вибрати кілька віршів":"Seleziona più versetti","Обрано: {n}":"Selezionati: {n}",
+    "Пошук: назва або слова пісні":"Cerca: titolo o testo",
     "Скорочення перекладу біля посилання":"Sigla della traduzione dopo il riferimento",
     "Скорочення":"Sigla",
     "Скорочення для «{name}»":"Sigla per «{name}»",
@@ -6069,6 +6114,9 @@ const I18N = {
     "Фільтр книг":"Filtra libri",
   },
   nl: {
+    "Перемотка":"Spoelen",
+    "Відтворити":"Afspelen","Пауза":"Pauze","Повторювати":"Herhalen","Вибрати кілька віршів":"Meerdere verzen selecteren","Обрано: {n}":"Geselecteerd: {n}",
+    "Пошук: назва або слова пісні":"Zoeken: titel of tekst",
     "Скорочення перекладу біля посилання":"Afkorting van de vertaling na de verwijzing",
     "Скорочення":"Afkorting",
     "Скорочення для «{name}»":"Afkorting voor ‘{name}’",
@@ -6485,6 +6533,9 @@ const I18N = {
     "Фільтр книг":"Boeken filteren",
   },
   sv: {
+    "Перемотка":"Spola",
+    "Відтворити":"Spela upp","Пауза":"Pausa","Повторювати":"Upprepa","Вибрати кілька віршів":"Välj flera verser","Обрано: {n}":"Valda: {n}",
+    "Пошук: назва або слова пісні":"Sök: titel eller text",
     "Скорочення перекладу біля посилання":"Översättningens förkortning efter hänvisningen",
     "Скорочення":"Förkortning",
     "Скорочення для «{name}»":"Förkortning för ”{name}”",
@@ -6901,6 +6952,9 @@ const I18N = {
     "Фільтр книг":"Filtrera böcker",
   },
   da: {
+    "Перемотка":"Spol",
+    "Відтворити":"Afspil","Пауза":"Pause","Повторювати":"Gentag","Вибрати кілька віршів":"Vælg flere vers","Обрано: {n}":"Valgt: {n}",
+    "Пошук: назва або слова пісні":"Søg: titel eller tekst",
     "Скорочення перекладу біля посилання":"Oversættelsens forkortelse efter henvisningen",
     "Скорочення":"Forkortelse",
     "Скорочення для «{name}»":"Forkortelse for »{name}«",
@@ -7317,6 +7371,9 @@ const I18N = {
     "Фільтр книг":"Filtrér bøger",
   },
   nb: {
+    "Перемотка":"Spol frem",
+    "Відтворити":"Spill av","Пауза":"Pause","Повторювати":"Gjenta","Вибрати кілька віршів":"Velg flere vers","Обрано: {n}":"Valgt: {n}",
+    "Пошук: назва або слова пісні":"Søk: tittel eller tekst",
     "Скорочення перекладу біля посилання":"Oversettelsens forkortelse etter henvisningen",
     "Скорочення":"Forkortelse",
     "Скорочення для «{name}»":"Forkortelse for «{name}»",
@@ -7733,6 +7790,9 @@ const I18N = {
     "Фільтр книг":"Filtrer bøker",
   },
   fi: {
+    "Перемотка":"Kelaa",
+    "Відтворити":"Toista","Пауза":"Tauko","Повторювати":"Kierrä","Вибрати кілька віршів":"Valitse useita jakeita","Обрано: {n}":"Valittu: {n}",
+    "Пошук: назва або слова пісні":"Hae: nimi tai sanat",
     "Скорочення перекладу біля посилання":"Käännöksen lyhenne viitteen perään",
     "Скорочення":"Lyhenne",
     "Скорочення для «{name}»":"Lyhenne: ”{name}”",
@@ -8149,6 +8209,9 @@ const I18N = {
     "Фільтр книг":"Suodata kirjat",
   },
   et: {
+    "Перемотка":"Kerimine",
+    "Відтворити":"Esita","Пауза":"Paus","Повторювати":"Korda","Вибрати кілька віршів":"Vali mitu salmi","Обрано: {n}":"Valitud: {n}",
+    "Пошук: назва або слова пісні":"Otsi: pealkiri või sõnad",
     "Скорочення перекладу біля посилання":"Tõlke lühend viite järel",
     "Скорочення":"Lühend",
     "Скорочення для «{name}»":"Lühend: „{name}“",
@@ -8565,6 +8628,9 @@ const I18N = {
     "Фільтр книг":"Filtreeri raamatuid",
   },
   lv: {
+    "Перемотка":"Tīšana",
+    "Відтворити":"Atskaņot","Пауза":"Pauze","Повторювати":"Atkārtot","Вибрати кілька віршів":"Atlasīt vairākus pantus","Обрано: {n}":"Atlasīti: {n}",
+    "Пошук: назва або слова пісні":"Meklēt: nosaukums vai vārdi",
     "Скорочення перекладу біля посилання":"Tulkojuma saīsinājums aiz atsauces",
     "Скорочення":"Saīsinājums",
     "Скорочення для «{name}»":"Saīsinājums: “{name}”",
@@ -8981,6 +9047,9 @@ const I18N = {
     "Фільтр книг":"Filtrēt grāmatas",
   },
   lt: {
+    "Перемотка":"Slinkimas",
+    "Відтворити":"Groti","Пауза":"Pauzė","Повторювати":"Kartoti","Вибрати кілька віршів":"Pasirinkti kelias eilutes","Обрано: {n}":"Pasirinkta: {n}",
+    "Пошук: назва або слова пісні":"Ieškoti: pavadinimas ar žodžiai",
     "Скорочення перекладу біля посилання":"Vertimo santrumpa po nuorodos",
     "Скорочення":"Santrumpa",
     "Скорочення для «{name}»":"Santrumpa: „{name}“",
@@ -9397,6 +9466,9 @@ const I18N = {
     "Фільтр книг":"Filtruoti knygas",
   },
   el: {
+    "Перемотка":"Μετακίνηση",
+    "Відтворити":"Αναπαραγωγή","Пауза":"Παύση","Повторювати":"Επανάληψη","Вибрати кілька віршів":"Επιλογή πολλών εδαφίων","Обрано: {n}":"Επιλεγμένα: {n}",
+    "Пошук: назва або слова пісні":"Αναζήτηση: τίτλος ή στίχοι",
     "Скорочення перекладу біля посилання":"Συντομογραφία μετάφρασης μετά την παραπομπή",
     "Скорочення":"Συντομογραφία",
     "Скорочення для «{name}»":"Συντομογραφία για «{name}»",
@@ -9813,6 +9885,9 @@ const I18N = {
     "Фільтр книг":"Φίλτρο βιβλίων",
   },
   tr: {
+    "Перемотка":"Kaydırma",
+    "Відтворити":"Oynat","Пауза":"Duraklat","Повторювати":"Döngü","Вибрати кілька віршів":"Birden fazla ayet seç","Обрано: {n}":"Seçilen: {n}",
+    "Пошук: назва або слова пісні":"Ara: başlık veya söz",
     "Скорочення перекладу біля посилання":"Referansın yanında çeviri kısaltması",
     "Скорочення":"Kısaltma",
     "Скорочення для «{name}»":"“{name}” için kısaltma",
@@ -10229,6 +10304,9 @@ const I18N = {
     "Фільтр книг":"Kitapları filtrele",
   },
   id: {
+    "Перемотка":"Geser",
+    "Відтворити":"Putar","Пауза":"Jeda","Повторювати":"Ulangi","Вибрати кілька віршів":"Pilih beberapa ayat","Обрано: {n}":"Dipilih: {n}",
+    "Пошук: назва або слова пісні":"Cari: judul atau lirik",
     "Скорочення перекладу біля посилання":"Singkatan terjemahan setelah referensi",
     "Скорочення":"Singkatan",
     "Скорочення для «{name}»":"Singkatan untuk “{name}”",

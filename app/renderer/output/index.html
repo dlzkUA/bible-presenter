@@ -53,6 +53,9 @@
     text-transform: var(--theme-transform, none);
     letter-spacing: var(--theme-spacing, 0);
     font-weight: var(--theme-weight, 400);
+    font-style: var(--theme-style, normal);
+    -webkit-text-stroke: var(--theme-stroke, 0) var(--theme-stroke-color, #000);
+    paint-order: stroke fill;
     text-shadow: var(--theme-shadow, 0 2px 12px rgba(0,0,0,0.6));
     max-width: 100%;
     white-space: pre-wrap; /* preserve the slide's own line breaks (songs!) */
@@ -64,6 +67,9 @@
     opacity: 0.7;
     margin-top: 3vh;
     text-align: var(--theme-align, center);
+    font-style: var(--theme-style, normal);
+    -webkit-text-stroke: var(--theme-stroke, 0) var(--theme-stroke-color, #000);
+    paint-order: stroke fill;
     display: none;
   }
 </style>

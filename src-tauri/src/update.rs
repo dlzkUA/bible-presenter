@@ -6,13 +6,21 @@ use crate::state::AppState;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::sync::Arc;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 #[derive(Default)]
 pub struct Updates {
     pending: Mutex<Option<(Update, Vec<u8>)>>,
     downloading: Mutex<bool>,
+    /// "Restart now" was chosen: start again once the page has saved and quit.
+    restart: Mutex<bool>,
+}
+
+impl Updates {
+    pub fn set_restart(&self, on: bool) -> bool {
+        std::mem::replace(&mut *self.restart.lock(), on)
+    }
 }
 
 /// The update feed is filled in by the release build on GitHub; a build made
@@ -78,8 +86,11 @@ fn offer_restart(app: &AppHandle, version: &str) {
             &st.t("Пізніше"),
         );
         if now {
-            install_pending(&app);
-            app.restart();
+            // The same way out as closing the window: the page saves the open
+            // song, or asks about an untitled one, and then says app:quit.
+            // Restarting straight away lost whatever had just been typed.
+            st.update.set_restart(true);
+            let _ = app.emit_to("control", "app:close-requested", ());
         }
     });
 }

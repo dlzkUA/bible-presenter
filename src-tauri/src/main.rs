@@ -14,6 +14,7 @@ mod localmedia;
 mod migrate;
 mod prefs;
 mod spell;
+mod songindex;
 mod present;
 mod propres;
 mod remote;
@@ -127,8 +128,6 @@ fn api_sync(app: AppHandle, ch: String, arg: Option<Value>) -> R {
             Ok(Value::Null)
         }
         // Settings changes, in the order the page made them.
-        // Spelling and punctuation check of song lyrics (spell.rs).
-        "spell:check" => spell::check(&arg),
         "prefs:set" => {
             st.prefs.set(&arg);
             Ok(Value::Null)
@@ -237,18 +236,50 @@ fn dispatch(app: &AppHandle, ch: &str, arg: &Value) -> R {
             }
             Ok(Value::Null)
         }
+        // Spelling and punctuation check of song lyrics (spell.rs). Here and
+        // not in api_sync: it waits for the network, off the main thread.
+        "spell:check" => spell::check(arg),
+        // What the projector shows and whether the stream is held clear, for
+        // a control page that was reloaded (a language change) meanwhile.
+        "output:current" => {
+            let o = st.output.lock();
+            Ok(json!({ "projector": o.projector, "blackout": o.stream_blackout }))
+        }
+        // Brings back a projector window that was closed by accident.
+        "output:reveal" => {
+            let app2 = app.clone();
+            let _ = app.run_on_main_thread(move || windows::reveal_output(&app2));
+            Ok(Value::Null)
+        }
         "system:checkForUpdates" => Ok(update::check_now(app, &st.version)),
+        // The page got the close request and is dealing with it (saving, or
+        // asking about an untitled song): no forced close behind its back.
+        "app:close-ack" => {
+            *st.closing_since.lock() = None;
+            Ok(Value::Null)
+        }
+        // The operator chose to stay: a restart asked for earlier is off too.
+        "app:close-cancelled" => {
+            st.update.set_restart(false);
+            Ok(Value::Null)
+        }
         "app:quit" => {
+            // Installing hands over to the installer and ends the program at
+            // once on Windows, before the usual exit steps.
+            st.prefs.flush();
+            let restart = st.update.set_restart(false);
             update::install_pending(app);
+            if restart {
+                app.restart();
+            }
             app.exit(0);
             Ok(Value::Null)
         }
 
         // ---- the app's own pictures and clips over loopback HTTP (Windows) ----
+        // The loopback server: always for tiles (small copies of pictures),
+        // and on Windows also for the media itself (`useForMedia`).
         "media:local" => {
-            if !localmedia::wanted() {
-                return Ok(Value::Null);
-            }
             let mut lm = st.local_media.lock();
             if lm.is_none() {
                 match localmedia::start(&st.paths) {
@@ -257,7 +288,7 @@ fn dispatch(app: &AppHandle, ch: &str, arg: &Value) -> R {
                 }
             }
             let base = lm.as_ref().map(|l| l.base.clone()).unwrap_or_default();
-            Ok(json!({ "base": base, "media": st.paths.media.to_string_lossy(), "backgrounds": st.paths.backgrounds.to_string_lossy() }))
+            Ok(json!({ "base": base, "useForMedia": localmedia::wanted(), "media": st.paths.media.to_string_lossy(), "backgrounds": st.paths.backgrounds.to_string_lossy() }))
         }
 
         // ---- live output ----

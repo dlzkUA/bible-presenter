@@ -155,9 +155,13 @@ async function main() {
   }
 
   // ---- the program must not carry this computer's user name
-  checkNoPersonalPaths(win
-    ? [path.join(root, "src-tauri", "target", "release", "bible-presenter.exe")]
-    : appBinaries(path.join(bundleRoot, "macos")));
+  const binaries = win
+    ? [path.join(root, "src-tauri", "target", "release", `${conf.mainBinaryName || "bible-presenter"}.exe`)]
+    : appBinaries(path.join(bundleRoot, "macos"));
+  if (!binaries.length || binaries.some((f) => !fs.existsSync(f))) {
+    fail("Не нашёл собранную программу для проверки: " + (binaries.join(", ") || "файлы не найдены") + ".");
+  }
+  checkNoPersonalPaths(binaries);
 
   // ---- collect
   const out = path.join(root, "release", tag);

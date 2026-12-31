@@ -4,7 +4,7 @@
     const bg = window.createBgStage(document.getElementById("bgStage"));
     let active = 0; // index of the currently visible layer
 
-    const THEME_VARS = ["--theme-bg","--theme-color","--theme-font","--theme-size","--theme-align","--theme-valign","--theme-transform","--theme-spacing","--theme-line","--theme-weight","--theme-shadow","--theme-linegap"];
+    const THEME_VARS = ["--theme-bg","--theme-color","--theme-font","--theme-size","--theme-align","--theme-valign","--theme-transform","--theme-spacing","--theme-line","--theme-weight","--theme-shadow","--theme-linegap","--theme-style","--theme-stroke","--theme-stroke-color"];
 
     // ── Last-resort font safety net (see output_preload.js) ──
     // The control window already resolves fonts before sending a payload, but
@@ -64,11 +64,16 @@
       layer.style.setProperty("--theme-linegap", (theme.lineGap ?? 0) + "em");
       layer.style.setProperty("--theme-weight", theme.bold ? "700" : "400");
       layer.style.setProperty("--theme-shadow", theme.shadow !== false ? "0 2px 12px rgba(0,0,0,0.6)" : "none");
+      layer.style.setProperty("--theme-style", theme.italic ? "italic" : "normal");
+      const strokeW = theme.outline ? Math.max(0, Number(theme.outlineWidth) || 0) : 0;
+      layer.style.setProperty("--theme-stroke", strokeW + "px");
+      layer.style.setProperty("--theme-stroke-color", theme.outlineColor || "#000000");
     }
 
     function renderInto(layer, payload) {
       const textEl = layer.querySelector(".verseText");
       const refEl = layer.querySelector(".verseRef");
+      window.reuseLayer(layer);
       // Every slide starts from the theme's own size: a size fitted to the
       // previous slide on this layer must not carry over.
       applyThemeTo(layer, payload.theme !== undefined ? payload.theme : layer._theme);
@@ -138,10 +143,11 @@
       }
     }
 
-    let seq = 0;
+    let seq = 0, fadeMs = 300;
     window.slideApi.onShowSlide(async (payload) => {
       const my = ++seq;
       const dur = Math.max(0, Number(payload.transitionMs ?? 300));
+      fadeMs = dur;   // what "hide" fades with
       layers.forEach(l => l.style.setProperty("--trans", dur + "ms"));
       const next = layers[1 - active];
       renderInto(next, payload);
@@ -189,24 +195,19 @@
 
     window.slideApi.onClear(() => {
       seq++;   // a photo or clip still loading must not appear after this
-      layers.forEach(l => { const im = l.querySelector(".slideImage"); if (im) im.remove(); });
-      // The shared background stage is outside the layers, so clear it too —
-      // otherwise a muted loop would keep running behind a blanked screen.
-      bg.clear();
-
+      // Hiding fades out like a slide change, a little slower so the words
+      // leave gently. The shared background is outside the layers, so it
+      // fades too; clips stop (and their sound fades) once the fade is over.
+      const fade = fadeMs > 0 ? Math.max(fadeMs, 700) : 0;
+      bg.clear(fade);
       layers.forEach(l => {
+        l.style.setProperty("--trans", fade + "ms");
         l.classList.remove("visible");
-        // Hiding a layer only fades its opacity — an unstopped <video> keeps
-        // playing (and its audio keeps sounding) behind the scenes.
-        [l.querySelector(".fullVideo")].forEach(v => {
-          if (!v) return;
-          v.pause();
-          if (v.src) { v.removeAttribute("src"); v.load(); }
-        });
+        window.retireLayer(l, fade, ".fullVideo", ".slideImage");
       });
     });
 
     window.slideApi.onSetTheme((theme) => {
       // Applied on window (re)creation: style both layers.
-      layers.forEach(l => applyThemeTo(l, theme));
+      layers.forEach(l => { applyThemeTo(l, theme); fitLayer(l); });
     });

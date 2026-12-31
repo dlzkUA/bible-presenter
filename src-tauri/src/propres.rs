@@ -98,6 +98,23 @@ pub fn import_pro_file(path: &Path) -> Result<Value, String> {
     if sections.is_empty() {
         sections = groups;
     }
+    // The same group twice in a row (a chorus sung twice, or one group split
+    // across two of the same name) is shown as one part; the slides and their
+    // order stay exactly as ProPresenter plays them.
+    let mut merged: Vec<Value> = Vec::new();
+    for sec in sections {
+        let same = merged.last().map(|l: &Value| l["name"] == sec["name"]).unwrap_or(false);
+        let has = |v: &Value| v["slides"].as_array().map(|a| !a.is_empty()).unwrap_or(false);
+        if same && has(&sec) && merged.last().map(has).unwrap_or(false) {
+            let more = sec["slides"].as_array().cloned().unwrap_or_default();
+            if let Some(list) = merged.last_mut().and_then(|l| l["slides"].as_array_mut()) {
+                list.extend(more);
+            }
+        } else {
+            merged.push(sec);
+        }
+    }
+    let sections = merged;
     let title = obj.get("name").and_then(|n| n.as_str()).filter(|s| !s.is_empty()).map(String::from).unwrap_or_else(|| stem(&path.to_string_lossy()));
     Ok(json!({ "title": title, "sections": sections }))
 }

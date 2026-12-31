@@ -38,6 +38,7 @@ struct Ctx {
     host: Arc<String>,
     media: PathBuf,
     backgrounds: PathBuf,
+    thumbs: PathBuf,
 }
 
 /// Used on Windows, where the asset protocol is the slow path. Elsewhere the
@@ -55,9 +56,24 @@ pub fn start(paths: &Paths) -> Result<Local, std::io::Error> {
         host: Arc::new(format!("127.0.0.1:{port}")),
         media: paths.media.clone(),
         backgrounds: paths.backgrounds.clone(),
+        thumbs: paths.root.join(".thumbs"),
     };
+    // Small copies of pictures that were deleted or changed long ago go;
+    // anything still shown is made again on first look.
+    let old = ctx.thumbs.clone();
+    std::thread::spawn(move || {
+        let Ok(list) = std::fs::read_dir(&old) else { return };
+        let limit = std::time::Duration::from_secs(60 * 24 * 3600);
+        for e in list.flatten() {
+            let stale = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age > limit);
+            if stale {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    });
     let router = Router::new()
         .route("/{token}/{kind}/{name}", get(file))
+        .route("/{token}/t/{kind}/{name}", get(thumb))
         .fallback(|| async { sse::text(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", "not found") })
         .with_state(ctx)
         .into_make_service_with_connect_info::<std::net::SocketAddr>();
@@ -167,4 +183,101 @@ async fn file(
 
 fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+// ---- Tiles ----
+// The Media and background grids showed every picture at full size: a phone
+// photo is 12 megapixels, decoded into ~50 MB of memory for a 300-pixel tile,
+// so a set of thirty photos made the window slow and heavy. Tiles get a small
+// copy instead, made once and kept in the data folder (.thumbs).
+
+const THUMB_BOX: u32 = 480;
+/// Two at a time: thirty tiles asking at once would decode thirty photos at once.
+static THUMB_SLOTS: once_cell::sync::Lazy<tokio::sync::Semaphore> = once_cell::sync::Lazy::new(|| tokio::sync::Semaphore::new(2));
+
+fn thumb_key(kind: &str, name: &str, meta: &std::fs::Metadata) -> String {
+    let stamp = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in format!("{kind}/{name}/{stamp}/{}", meta.len()).bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
+}
+
+/// A small copy of a picture, the right way up. JPEG, or PNG when it has transparency.
+pub fn make_thumb(src: &std::path::Path) -> Option<(Vec<u8>, &'static str)> {
+    use image::metadata::Orientation as O;
+    use image::ImageDecoder;
+    let mut decoder = image::ImageReader::open(src).ok()?.with_guessed_format().ok()?.into_decoder().ok()?;
+    let orientation = decoder.orientation().unwrap_or(O::NoTransforms);
+    let img = image::DynamicImage::from_decoder(decoder).ok()?;
+    let mut img = img.thumbnail(THUMB_BOX, THUMB_BOX);
+    img.apply_orientation(orientation);
+    let mut out = Vec::new();
+    if img.color().has_alpha() {
+        img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).ok()?;
+        Some((out, "image/png"))
+    } else {
+        let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 82);
+        img.to_rgb8().write_with_encoder(enc).ok()?;
+        Some((out, "image/jpeg"))
+    }
+}
+
+async fn thumb(
+    State(c): State<Ctx>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    AxPath((token, kind, name)): AxPath<(String, String, String)>,
+    req: Request,
+) -> Response<Body> {
+    let not_found = || sse::text(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", "not found");
+    let host_ok = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()) == Some(c.host.as_str());
+    if !peer.ip().to_canonical().is_loopback() || !host_ok || !same(&token, &c.token) {
+        return not_found();
+    }
+    let dir = match kind.as_str() {
+        "m" => &c.media,
+        "b" => &c.backgrounds,
+        _ => return not_found(),
+    };
+    let name = store::basename(&name);
+    let fp = dir.join(&name);
+    let ext = store::extname(&name).to_lowercase();
+    if name.is_empty() || !store::inside(dir, &fp) || !matches!(ext.as_str(), ".jpg" | ".jpeg" | ".png" | ".webp" | ".bmp") {
+        return not_found();
+    }
+    let Ok(meta) = std::fs::metadata(&fp) else { return not_found() };
+    let cached = c.thumbs.join(format!("{}.img", thumb_key(&kind, &name, &meta)));
+    let reply = |bytes: Vec<u8>, mime: &'static str| {
+        let mut r = Response::new(Body::from(bytes));
+        let h = r.headers_mut();
+        h.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+        h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=86400"));
+        r
+    };
+    let sniff = |b: &[u8]| if b.starts_with(b"\x89PNG") { "image/png" } else { "image/jpeg" };
+    if let Ok(b) = tokio::fs::read(&cached).await {
+        let mime = sniff(&b);
+        return reply(b, mime);
+    }
+    let Ok(_slot) = THUMB_SLOTS.acquire().await else { return not_found() };
+    let made = tokio::task::spawn_blocking(move || {
+        let (bytes, mime) = make_thumb(&fp)?;
+        if std::fs::create_dir_all(cached.parent()?).is_ok() {
+            let tmp = cached.with_extension("tmp");
+            if std::fs::write(&tmp, &bytes).is_ok() {
+                let _ = std::fs::rename(&tmp, &cached);
+            }
+        }
+        Some((bytes, mime))
+    })
+    .await
+    .ok()
+    .flatten();
+    match made {
+        Some((b, mime)) => reply(b, mime),
+        None => not_found(),
+    }
 }

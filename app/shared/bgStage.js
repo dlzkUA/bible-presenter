@@ -131,6 +131,7 @@
       token++;
       pendingKey = null; shownKey = null;
       slots.forEach(s => {
+        if (dur) s.el.style.transition = "opacity " + dur + "ms ease";
         s.el.style.opacity = "0";
         const t = s.tok;
         if (dur) setTimeout(() => { if (s.tok === t && s.el.style.opacity === "0") unload(s); }, dur + 80);
@@ -175,15 +176,20 @@
   // The layer that just faded out: its clip keeps decoding (and sounding)
   // unless it is stopped, so turn the sound down with the fade and release
   // the clip and the picture once the layer is fully hidden — unless the
-  // layer was shown again in the meantime.
+  // layer was shown again in the meantime, or already holds the next slide
+  // (reuseLayer): a clip still opening there is not visible yet, and used to
+  // be unloaded by the timer of the slide before it.
+  window.reuseLayer = function (layer) { layer._use = (layer._use || 0) + 1; };
   window.retireLayer = function (layer, durMs, videoSel, imgSel) {
     const v = layer.querySelector(videoSel);
     const im = layer.querySelector(imgSel);
     const dur = Math.max(0, Number(durMs) || 0);
+    const use = layer._use || 0;
+    const taken = () => layer.classList.contains("visible") || (layer._use || 0) !== use;
     if (v && v.getAttribute("src") && !v.muted && dur) {
       const v0 = v.volume, t0 = performance.now();
       const step = () => {
-        if (layer.classList.contains("visible")) { v.volume = v0; return; }
+        if (taken()) { v.volume = v0; return; }
         const k = Math.min(1, (performance.now() - t0) / dur);
         v.volume = v0 * (1 - k);
         if (k < 1) requestAnimationFrame(step);
@@ -191,7 +197,7 @@
       requestAnimationFrame(step);
     }
     setTimeout(() => {
-      if (layer.classList.contains("visible")) return;
+      if (taken()) return;
       if (v && v.getAttribute("src")) { v.pause(); v.removeAttribute("src"); v.load(); v.volume = 1; }
       if (im) im.remove();
     }, dur + 120);

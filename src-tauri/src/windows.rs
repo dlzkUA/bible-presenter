@@ -141,6 +141,15 @@ fn place_output(app: &AppHandle, w: &WebviewWindow) {
     }
 }
 
+/// The projector window was closed (hidden): show it again where it belongs.
+pub fn reveal_output(app: &AppHandle) {
+    if let Some(w) = state::output(app) {
+        if !w.is_visible().unwrap_or(true) {
+            place_output(app, &w);
+        }
+    }
+}
+
 /// Displays plugged in or removed: the projector moves to wherever the
 /// second display now is, keeping what it shows.
 pub fn watch_displays(app: &AppHandle) {
@@ -173,10 +182,12 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
             let st = st(app);
             let mut since = st.closing_since.lock();
             // The page saves the open song (or asks about an untitled one)
-            // and then says app:quit. If the page does not answer, a second
-            // close a few seconds later closes anyway.
+            // and then says app:quit. It answers app:close-ack at once; only
+            // a page that doesn't (it hangs) is closed by a second click a
+            // few seconds later.
             if let Some(t) = *since {
                 if t.elapsed() > Duration::from_secs(4) {
+                    st.prefs.flush();
                     crate::update::install_pending(app);
                     app.exit(0);
                     return;
@@ -188,7 +199,8 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         }
         ("control", WindowEvent::Destroyed) => app.exit(0),
         // Closing the projector window by accident must not lose it for the
-        // rest of the service: it is hidden and comes back with a display change.
+        // rest of the service: it is hidden and comes back with "show" (F5) or
+        // a display change.
         ("output", WindowEvent::CloseRequested { api, .. }) => {
             api.prevent_close();
             let _ = window.hide();

@@ -86,8 +86,10 @@
   // Until its address is known, and for any other file, the asset protocol.
   let local = null;
   call("media:local").then((r) => { if (r && r.base) local = r; }).catch(() => {});
-  function localUrl(p) {
-    if (!local) return null;
+  // The loopback address of a file in the media or backgrounds folder, with
+  // `prefix` "" for the file itself or "t/" for its small copy (tiles).
+  function localUrl(p, prefix = "") {
+    if (!local || (!prefix && !local.useForMedia)) return null;
     const norm = (x) => String(x).replace(/\\/g, "/").replace(/\/+$/, "");
     const file = norm(p);
     const ci = /^[a-z]:\//i.test(file);          // Windows paths compare without case
@@ -96,7 +98,7 @@
       const head = file.slice(0, d.length);
       if (ci ? head.toLowerCase() === d.toLowerCase() : head === d) {
         const name = file.slice(d.length);
-        if (name && !name.includes("/")) return local.base + kind + "/" + encodeURIComponent(name).replace(/'/g, "%27");
+        if (name && !name.includes("/")) return local.base + prefix + kind + "/" + encodeURIComponent(name).replace(/'/g, "%27");
       }
     }
     return null;
@@ -106,6 +108,12 @@
     const l = localUrl(p);
     if (l) return l;
     return core.convertFileSrc(String(p)).replace(/'/g, "%27");
+  }
+  // A picture for a tile: its small copy when there is one, else the file.
+  function thumbUrl(p) {
+    if (!p) return null;
+    if (/\.(jpe?g|png|webp|bmp)$/i.test(String(p))) { const t = localUrl(p, "t/"); if (t) return t; }
+    return fileUrl(p);
   }
 
   // Files dropped from Explorer/Finder carry no path in a web page, so their
@@ -206,7 +214,7 @@
     return slides;
   }
 
-  window.bp = { call, fileUrl, label: LABEL };
+  window.bp = { call, fileUrl, thumbUrl, label: LABEL };
 
   if (LABEL === "output") {
     window.systemApi = {
@@ -248,6 +256,7 @@
     getBookList: (translationId, lang) => call("bible:getBookList", { translationId, lang }),
     getChapterVerseCount: (translationId, osis, chapter) => call("bible:getChapterVerseCount", { translationId, osis, chapter }),
     searchText: (translationId, query, lang, limit) => call("bible:searchText", { translationId, query, lang, limit }),
+    getChapter: (translationId, osis, chapter) => call("bible:getChapter", { translationId, osis, chapter }),
     getVerse: (translationId, osis, chapter, verse, lang) => call("bible:getVerse", { translationId, osis, chapter, verse, lang }),
     importXml: (lang) => call("bible:importXml", lang),
     catalog: () => call("bible:catalog"),
@@ -263,6 +272,7 @@
     importPro: () => call("songs:importPro"),
     importProLibrary: () => call("songs:importProLibrary"),
     spellCheck: (text) => call("spell:check", { text }),
+    search: (q) => call("songs:search", q),
     listCollections: sorted("songCollections:list"),
     addCollection: sorted("songCollections:add"),
     exportFile: (id) => call("songs:exportFile", id),
@@ -326,6 +336,8 @@
     showSlide: (payload) => send("output:showSlide", numbered(payload)),
     clear: () => send("output:clear", numbered()),
     setTheme: (theme) => send("output:setTheme", theme),
+    current: () => call("output:current"),
+    reveal: () => call("output:reveal"),
   };
 
   window.playlistsApi = {
@@ -373,6 +385,8 @@
   // about an untitled one) first; it answers with app:quit.
   window.appLifecycle = {
     onCloseRequested: (cb) => on("app:close-requested", cb),
+    ack: () => call("app:close-ack"),
+    cancelled: () => call("app:close-cancelled"),
     quit: () => call("app:quit"),
   };
 })();
